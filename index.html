@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cambridge (CIE) Past Paper PDF Studio • 2020–2026 Official Extraction (2027 Syllabus)</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+</head>
+<body>
+
+  <!-- Top Navigation Command Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">CIE 2027</div>
+      <div class="brand-text">
+        <h1>Cambridge Past Paper PDF Studio</h1>
+        <span>Official 2020–2026 Vector Extraction &bull; All 42 IGCSE &amp; AS Syllabi (100% MS Paired)</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="seg-group" id="levelSwitch">
+        <button class="seg-btn active" data-level="IGCSE">IGCSE</button>
+        <button class="seg-btn" data-level="AS">AS Level</button>
+      </div>
+
+      <select id="subjectSelect" class="subject-select"></select>
+      <button class="btn btn-ghost-light btn-sm" id="btnAddSyllabus" title="Register any additional CIE 4-digit syllabus code">+ Syllabus</button>
+    </div>
+
+    <div class="topbar-actions">
+      <button class="btn btn-ghost-light" id="btnOpenUpload">📂 Upload Local PDFs</button>
+    </div>
+  </header>
+
+  <!-- Main 3-Pane Studio -->
+  <main class="workspace">
+
+    <!-- Left Pane: 2027 Syllabus Topics & Filters -->
+    <aside class="sidebar-left">
+      <div class="panel-header">
+        <h2>2027 Syllabus Filters</h2>
+        <span id="syllabusCycleBadge" class="badge badge-topic">2027</span>
+      </div>
+
+      <div class="filter-box">
+        <input type="text" id="searchInput" class="input" placeholder="Search question or mark scheme keywords..." />
+
+        <div class="row-2">
+          <div>
+            <label style="font-size:10.5px;font-weight:700;color:#64748b;">FROM YEAR</label>
+            <select id="yearFrom" class="input">
+              <option value="2020" selected>2020</option>
+              <option value="2021">2021</option>
+              <option value="2022">2022</option>
+              <option value="2023">2023</option>
+              <option value="2024">2024</option>
+              <option value="2025">2025</option>
+              <option value="2026">2026</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:10.5px;font-weight:700;color:#64748b;">TO YEAR</label>
+            <select id="yearTo" class="input">
+              <option value="2020">2020</option>
+              <option value="2021">2021</option>
+              <option value="2022">2022</option>
+              <option value="2023">2023</option>
+              <option value="2024">2024</option>
+              <option value="2025">2025</option>
+              <option value="2026" selected>2026</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div>
+            <label style="font-size:10.5px;font-weight:700;color:#64748b;">SERIES</label>
+            <select id="sessionFilter" class="input">
+              <option value="ALL" selected>All Series</option>
+              <option value="m">Feb/March</option>
+              <option value="s">May/June</option>
+              <option value="w">Oct/Nov</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:10.5px;font-weight:700;color:#64748b;">PAPER / VARIANT</label>
+            <select id="variantFilter" class="input">
+              <option value="ALL" selected>All Papers</option>
+            </select>
+          </div>
+        </div>
+
+        <select id="paperTypeFilter" class="input">
+          <option value="ALL">All Formats (Structured &amp; MCQ)</option>
+          <option value="structured">Structured / Theory Only</option>
+          <option value="mcq">Multiple Choice (MCQ) Only</option>
+        </select>
+
+        <label class="check-row">
+          <input type="checkbox" id="chkStrict2027" checked />
+          <span><strong>Strict 2027 Syllabus Filter</strong> (hide removed legacy topics)</span>
+        </label>
+      </div>
+
+      <div class="panel-header" style="border-top:none;">
+        <h2>2027 Official Topics</h2>
+        <button type="button" class="btn btn-outline btn-sm" id="btnToggleExpandTopics" style="display:none;padding:2px 7px;font-size:10.5px;">Expand All</button>
+      </div>
+      <div class="topics-list" id="topicsList"></div>
+    </aside>
+
+    <!-- Center Feed: Cropped Official CIE Questions -->
+    <section class="feed-center">
+      <div class="feed-toolbar">
+        <div class="feed-stats" id="feedStats">Loading 2020–2026 official CIE vault...</div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-outline btn-sm" id="btnAutoPick40">✨ Auto-Pick ~40 Marks</button>
+          <button class="btn btn-outline btn-sm" id="btnSelectVisible">+ Add All Visible</button>
+        </div>
+      </div>
+
+      <div class="feed-list" id="questionFeed"></div>
+    </section>
+
+    <!-- Right Builder Inspector: Layout Toggle & Vector Export -->
+    <aside class="builder-right">
+      <div class="panel-header">
+        <h2>Paper Compiler &amp; Layout</h2>
+        <button class="btn btn-outline btn-sm" id="btnClearCart">Clear</button>
+      </div>
+
+      <div class="builder-scroll">
+        <div class="metrics-bar">
+          <div class="metric-card">
+            <div class="metric-val" id="metricCount">0</div>
+            <div class="metric-lbl">Questions</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val" id="metricMarks">0</div>
+            <div class="metric-lbl">Total Marks</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val" id="metricMins">0</div>
+            <div class="metric-lbl">Est. Mins</div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>PDF Layout Style (Toggleable)</label>
+          <div class="layout-toggle" id="layoutToggle">
+            <button class="layout-opt active" data-layout="official_cie">Official Cambridge CIE</button>
+            <button class="layout-opt" data-layout="tutor_branded">Tutor Branded Pack</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Paper / Worksheet Title</label>
+          <input type="text" id="cfgTitle" class="input" value="Topical Past Paper Examination (2027 Syllabus)" />
+        </div>
+
+        <div class="row-2">
+          <div class="form-group">
+            <label>Duration (Mins)</label>
+            <input type="number" id="cfgDuration" class="input" placeholder="Auto" />
+          </div>
+          <div class="form-group">
+            <label>Series / Header Code</label>
+            <input type="text" id="cfgSessionLabel" class="input" value="2027 Syllabus Series" />
+          </div>
+        </div>
+
+        <!-- Tutor Branded Fields -->
+        <div id="tutorFields" style="display:none;flex-direction:column;gap:8px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">
+          <div class="form-group">
+            <label>Program / Academy Header</label>
+            <input type="text" id="cfgTutorBrand" class="input" value="Cambridge IGCSE & AS Academic Mentorship" />
+          </div>
+          <div class="row-2">
+            <div class="form-group">
+              <label>Mentor Name</label>
+              <input type="text" id="cfgTutorName" class="input" value="Ibraheem Qasem" />
+            </div>
+            <div class="form-group">
+              <label>Phone / WhatsApp</label>
+              <input type="text" id="cfgTutorContact" class="input" value="+965 6672 1260" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Student Name (Optional)</label>
+            <input type="text" id="cfgStudentName" class="input" placeholder="Leave blank for printable line" />
+          </div>
+        </div>
+
+        <!-- Compiler Options -->
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label class="check-row" id="coverCheckRow">
+            <input type="checkbox" id="cfgIncludeCover" checked />
+            <span>Include Official CIE Candidate Cover Page</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="cfgRenumber" checked />
+            <span>Vector Renumber Questions (1, 2, 3...)</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="cfgShowTopic" />
+            <span>Show 2027 Syllabus Topic Bar Above Questions</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="cfgShowSource" />
+            <span>Show Past-Paper Year/Code on Student PDF <em>(off = anti-cheat)</em></span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="cfgCopyDownloads" checked />
+            <span>Auto-download compiled PDFs to <strong>Downloads</strong> folder</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label>Selected Question Sequence</label>
+          <div class="selected-queue" id="selectedQueue">
+            <div style="font-size:11.5px;color:#64748b;text-align:center;padding:14px;">No questions added yet. Click <strong>+ Add to Paper</strong> on any extracted CIE question.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="builder-footer">
+        <button class="btn btn-primary" id="btnCompile" style="width:100%;padding:10px;font-size:13.5px;">
+          ⚡ Compile Question Paper + Mark Scheme PDFs
+        </button>
+
+        <div class="export-result" id="exportResult">
+          <div style="font-weight:700;color:#065f46;" id="exportSummaryText">Compiled lossless vector PDFs!</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <a id="linkDownloadQP" href="#" target="_blank" class="btn btn-primary btn-sm">📄 Question Paper PDF</a>
+            <a id="linkDownloadMS" href="#" target="_blank" class="btn btn-emerald btn-sm">✓ Mark Scheme PDF</a>
+          </div>
+          <div style="font-size:10.5px;color:#047857;" id="exportDownloadsNote"></div>
+        </div>
+      </div>
+    </aside>
+
+  </main>
+
+  <!-- Modal: Upload Local CIE PDFs in Browser -->
+  <div class="modal-backdrop" id="modalUpload">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Batch Import Local CIE PDFs (_qp_ &amp; _ms_)</h3>
+        <button class="btn btn-ghost-light btn-sm" onclick="closeModal('modalUpload')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12.5px;color:#475569;">
+          Select any official CIE PDF files from your device (e.g., <code>0625_s24_qp_41.pdf</code> and <code>0625_s24_ms_41.pdf</code>). Runs 100% in your browser with zero server upload required.
+        </p>
+        <div class="form-group">
+          <label>Select PDF Files (Multiple Allowed)</label>
+          <input type="file" id="uploadFilesInput" accept=".pdf" multiple class="input" />
+        </div>
+        <div class="row-2">
+          <div class="form-group">
+            <label>Fallback Syllabus (if non-standard filename)</label>
+            <input type="text" id="upFallbackCode" class="input" value="0625" />
+          </div>
+          <div class="form-group">
+            <label>Fallback Year</label>
+            <input type="number" id="upFallbackYear" class="input" value="2024" />
+          </div>
+        </div>
+        <div class="status-toast" id="uploadStatus"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" onclick="closeModal('modalUpload')">Close</button>
+        <button class="btn btn-primary" id="btnRunUpload">Extract &amp; Classify PDFs</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Fine-Tune Question Crop & 2027 Topic Assignment -->
+  <div class="modal-backdrop" id="modalCrop">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3 id="cropModalTitle">Fine-Tune Question Crop &amp; 2027 Topic</h3>
+        <button class="btn btn-ghost-light btn-sm" onclick="closeModal('modalCrop')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-2">
+          <div class="form-group">
+            <label>Assigned 2027 Syllabus Topic</label>
+            <select id="cropTopicSelect" class="input"></select>
+          </div>
+          <div class="form-group">
+            <label>Question Marks</label>
+            <input type="number" id="cropMarksInput" class="input" min="1" max="40" />
+          </div>
+        </div>
+
+        <div id="cropSlicesEditor" style="display:flex;flex-direction:column;gap:10px;"></div>
+        <div class="crop-page-box">
+          <div class="crop-canvas-inner">
+            <img id="cropFullPageImg" class="crop-page-img" alt="Original PDF Page" />
+            <div id="cropOverlayBox" class="crop-overlay-box"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" onclick="closeModal('modalCrop')">Cancel</button>
+        <button class="btn btn-emerald" id="btnSaveCrop">Save Updated Crop &amp; Topic</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Any Custom CIE 4-Digit Syllabus -->
+  <div class="modal-backdrop" id="modalCustomSyllabus">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Register Additional CIE Syllabus (2027)</h3>
+        <button class="btn btn-ghost-light btn-sm" onclick="closeModal('modalCustomSyllabus')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-2">
+          <div class="form-group">
+            <label>4-Digit CIE Code</label>
+            <input type="text" id="custCode" class="input" placeholder="e.g. 9694" maxlength="4" />
+          </div>
+          <div class="form-group">
+            <label>Level</label>
+            <select id="custLevel" class="input">
+              <option value="IGCSE">Cambridge IGCSE</option>
+              <option value="AS">Cambridge AS Level</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Subject Name</label>
+          <input type="text" id="custName" class="input" placeholder="e.g. Thinking Skills" />
+        </div>
+        <div class="form-group">
+          <label>2027 Syllabus Topics (One per line)</label>
+          <textarea id="custTopics" class="input" rows="5" placeholder="1. Problem Solving&#10;2. Critical Thinking"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" onclick="closeModal('modalCustomSyllabus')">Cancel</button>
+        <button class="btn btn-primary" id="btnSaveCustomSyllabus">Add Syllabus</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./pdf_engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
