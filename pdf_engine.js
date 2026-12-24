@@ -151,7 +151,7 @@ const CIEPdfEngine = (() => {
     for (const sl of allSlices) {
       const pageCanvas = await getRenderedPageCanvas(filename, shard, sl.page, scale);
       const padX = 0.5;
-      const padY = 0.0;
+      const padY = 1.5;
       const sx = Math.max(0, Math.floor((sl.x0 - padX) * scale));
       const sy = Math.max(0, Math.floor((sl.y0 - padY) * scale));
       const ex = Math.min(pageCanvas.width, Math.ceil((sl.x1 + padX) * scale));
@@ -338,7 +338,7 @@ const CIEPdfEngine = (() => {
     const srcW = mb.width;
     const srcH = mb.height;
     const padX = 0.5;
-    const padY = 0.0;
+    const padY = 1.5;
     const cx0 = Math.max(0, Math.min(srcW, sl.x0 - padX));
     const cx1 = Math.max(cx0 + 1, Math.min(srcW, sl.x1 + padX));
     const cy0 = Math.max(0, Math.min(srcH, sl.y0 - padY));
@@ -350,6 +350,71 @@ const CIEPdfEngine = (() => {
     const clipBox = { left, bottom, right, top };
     const matrix = [1, 0, 0, 1, -left, -bottom];
     return await outDoc.embedPage(srcPage, clipBox, matrix);
+  }
+
+  const CIE_MATH_CALC_CODES = new Set([
+    "0580", "0606", "0607", "9709", "9231",
+    "0625", "9702", "0620", "9701", "0452", "9706",
+  ]);
+  const CIE_ESSAY_CODES = new Set([
+    "0470", "0475", "9489", "9696", "9699", "9609",
+    "9084", "9093", "0495", "0455", "9708", "9488",
+    "9607", "8021", "0500", "0510", "0450", "0460",
+  ]);
+
+  function calcCieDottedLineCount(syllabusCode, marks) {
+    const code = String(syllabusCode || "");
+    const m = Math.max(1, parseInt(marks, 10) || 1);
+    if (CIE_MATH_CALC_CODES.has(code)) {
+      if (m === 1) return 2;
+      if (m === 2) return 4;
+      if (m === 3) return 6;
+      if (m === 4) return 7;
+      if (m === 5) return 9;
+      if (m === 6) return 10;
+      if (m === 7) return 11;
+      return Math.min(18, Math.round(m * 1.6));
+    }
+    if (CIE_ESSAY_CODES.has(code)) {
+      if (m === 1) return 2;
+      if (m === 2) return 3;
+      if (m === 3) return 5;
+      if (m === 4) return 6;
+      if (m === 5) return 8;
+      if (m === 6) return 9;
+      if (m <= 10) return Math.min(18, Math.round(m * 1.5));
+      return Math.min(24, Math.round(m * 1.3));
+    }
+    return Math.max(2, Math.min(20, Math.round(m * 1.8)));
+  }
+
+  /**
+   * Renders authentic Cambridge International dotted answer lines (vector dots)
+   * with automatic pagination if the lines cross maxPageY.
+   * Returns { page, y }.
+   */
+  function drawCieDottedAnswerLines(qpDoc, startPage, W, H, startY, xStart, xEnd, lineCount, topMarginY, maxPageY, dotColor, LineCapStyle) {
+    const spacing = 22.0;
+    let page = startPage;
+    let y = startY + 18.0; // authentic gap below last line of question / [N] bracket
+    const count = Math.max(1, Math.min(26, parseInt(lineCount, 10) || 4));
+    for (let i = 0; i < count; i++) {
+      if (y > maxPageY - 6.0) {
+        page = qpDoc.addPage([W, H]);
+        y = topMarginY + 16.0;
+      }
+      const py = H - y;
+      page.drawLine({
+        start: { x: xStart, y: py },
+        end: { x: xEnd, y: py },
+        thickness: 0.95,
+        color: dotColor,
+        dashArray: [0.1, 3.05],
+        lineCap: LineCapStyle ? LineCapStyle.Round : undefined,
+      });
+      y += spacing;
+    }
+    return { page, y: y - spacing + 16.0 };
   }
 
   function formatExamDuration(durationMins) {
@@ -641,7 +706,7 @@ const CIEPdfEngine = (() => {
 
   async function compileQuestionPaperAndMarkScheme(questions, config, onProgress) {
     const calcMode = resolveCalcMode(questions, config);
-    const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+    const { PDFDocument, StandardFonts, rgb, LineCapStyle } = window.PDFLib;
     const colors = {
       NAVY: rgb(0.059, 0.169, 0.282),
       SLATE: rgb(0.278, 0.333, 0.412),
@@ -869,6 +934,37 @@ const CIEPdfEngine = (() => {
         }
 
         currY += renderH + (sIdx < slices.length - 1 ? 3.0 : 14.0);
+
+        // Render authentic Cambridge dotted answer lines when source PDF omits them
+        // (ONLY on Student QP, NEVER on MS, NEVER on MCQs)
+        if (!isMcq) {
+          const perSliceDots = q.after_slice_dots && q.after_slice_dots[sIdx];
+          let dotsToDraw = 0;
+          if (perSliceDots) {
+            dotsToDraw = perSliceDots;
+          } else if (sIdx === slices.length - 1 && q.needs_dotted_lines && !q.after_slice_dots) {
+            dotsToDraw = q.dotted_line_count || calcCieDottedLineCount(q.syllabus_code, q.marks);
+          }
+          if (dotsToDraw > 0) {
+            const dotColor = rgb(0.28, 0.28, 0.28);
+            const res = drawCieDottedAnswerLines(
+              qpDoc,
+              currPage,
+              W,
+              H,
+              currY - 12.0,
+              destX0 + 34.0,
+              destX0 + destWidth - 16.0,
+              dotsToDraw,
+              topMarginY,
+              maxPageY,
+              dotColor,
+              LineCapStyle
+            );
+            currPage = res.page;
+            currY = res.y;
+          }
+        }
       }
     }
 

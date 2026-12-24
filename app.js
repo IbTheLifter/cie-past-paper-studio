@@ -1373,13 +1373,20 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
     }
   }
 
-  // Build pruned QP & MS slices
+  // Build pruned QP & MS slices (preserving per-part dotted line annotations)
   const stemSlices = Array.isArray(q.parts.stem_slices) ? q.parts.stem_slices : [];
   const prunedQpSlices = stemSlices.slice();
   const prunedMsSlices = [];
+  const afterSliceDots = {};
+  let hasAnyPartDots = false;
   for (const p of kept) {
-    if (Array.isArray(p.qp_slices)) {
+    if (Array.isArray(p.qp_slices) && p.qp_slices.length) {
       for (const sl of p.qp_slices) prunedQpSlices.push(sl);
+      if (p.needs_dotted_lines) {
+        const lastIdx = prunedQpSlices.length - 1;
+        afterSliceDots[lastIdx] = p.dotted_line_count || 4;
+        hasAnyPartDots = true;
+      }
     }
     if (Array.isArray(p.ms_slices)) {
       for (const sl of p.ms_slices) prunedMsSlices.push(sl);
@@ -1408,6 +1415,8 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
     ms_slices: prunedMsSlices,
     pruned: true,
     needs_num_badge: needsNumBadge,
+    after_slice_dots: hasAnyPartDots ? afterSliceDots : null,
+    needs_dotted_lines: hasAnyPartDots ? true : false,
     kept_part_labels: kept.map((p) => p.label),
     dropped_part_labels: dropped.map((p) => p.label),
   };
