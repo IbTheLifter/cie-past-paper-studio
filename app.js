@@ -1171,6 +1171,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       tutor_name: document.getElementById("cfgTutorName").value.trim(),
       tutor_contact: document.getElementById("cfgTutorContact").value.trim(),
       student_name: document.getElementById("cfgStudentName").value.trim(),
+      formula_sheet: subj && subj.formula_sheet ? subj.formula_sheet : null,
     };
 
     try {
@@ -1191,15 +1192,35 @@ document.addEventListener("DOMContentLoaded", async () => {
       const msUrl = URL.createObjectURL(msBlob);
       state.lastBlobUrls = [qpUrl, msUrl];
 
+      let fsUrl = null;
+      if (res.formulaSheetBytes && res.formulaSheetMeta) {
+        const fsBlob = new Blob([res.formulaSheetBytes], { type: "application/pdf" });
+        fsUrl = URL.createObjectURL(fsBlob);
+        state.lastBlobUrls.push(fsUrl);
+      }
+
       const linkQP = document.getElementById("linkDownloadQP");
       const linkMS = document.getElementById("linkDownloadMS");
+      const linkFS = document.getElementById("linkOpenFormulaSheet");
       linkQP.removeAttribute("download");
       linkMS.removeAttribute("download");
       linkQP.href = qpUrl;
       linkMS.href = msUrl;
+      if (linkFS) {
+        if (fsUrl) {
+          linkFS.removeAttribute("download");
+          linkFS.href = fsUrl;
+          linkFS.textContent = res.formulaSheetMeta.button_label || "📐 Open Formula Sheet";
+          linkFS.style.display = "inline-flex";
+        } else {
+          linkFS.href = "#";
+          linkFS.style.display = "none";
+        }
+      }
 
+      const fsSummary = res.formulaPages > 0 ? ` • FS: ${res.formulaPages}p (appended at end)` : "";
       document.getElementById("exportSummaryText").textContent =
-        `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks) • QP: ${res.qpPages}p | MS: ${res.msPages}p`;
+        `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks) • QP: ${res.qpPages}p | MS: ${res.msPages}p${fsSummary}`;
 
       window.open(qpUrl, "_blank", "noopener");
       document.getElementById("exportDownloadsNote").textContent =
@@ -2031,6 +2052,7 @@ async function generateCustomExam() {
     tutor_name: document.getElementById("cfgTutorName")?.value.trim() || "Ibraheem Qasem",
     tutor_contact: document.getElementById("cfgTutorContact")?.value.trim() || "+965 6672 1260",
     student_name: document.getElementById("cfgStudentName")?.value.trim() || "",
+    formula_sheet: subj && subj.formula_sheet ? subj.formula_sheet : null,
   };
 
   btn.disabled = true;
@@ -2054,26 +2076,58 @@ async function generateCustomExam() {
     const msUrl = URL.createObjectURL(msBlob);
     examState.lastBlobUrls = [qpUrl, msUrl];
 
-    const summary = `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks, ${CIEPdfEngine.formatExamDuration(durationMins)}) • QP: ${res.qpPages}p | MS: ${res.msPages}p`;
+    let fsUrl = null;
+    if (res.formulaSheetBytes && res.formulaSheetMeta) {
+      const fsBlob = new Blob([res.formulaSheetBytes], { type: "application/pdf" });
+      fsUrl = URL.createObjectURL(fsBlob);
+      examState.lastBlobUrls.push(fsUrl);
+    }
+
+    const fsSummary = res.formulaPages > 0 ? ` • FS: ${res.formulaPages}p (appended at end)` : "";
+    const summary = `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks, ${CIEPdfEngine.formatExamDuration(durationMins)}) • QP: ${res.qpPages}p | MS: ${res.msPages}p${fsSummary}`;
 
     // Update modal result box (open in new tab, NO auto-download)
     const examLinkQP = document.getElementById("examLinkQP");
     const examLinkMS = document.getElementById("examLinkMS");
+    const examLinkFS = document.getElementById("examLinkFormulaSheet");
     examLinkQP.removeAttribute("download");
     examLinkMS.removeAttribute("download");
     examLinkQP.href = qpUrl;
     examLinkMS.href = msUrl;
+    if (examLinkFS) {
+      if (fsUrl) {
+        examLinkFS.removeAttribute("download");
+        examLinkFS.href = fsUrl;
+        examLinkFS.textContent = res.formulaSheetMeta.button_label || "📐 Open Formula Sheet";
+        examLinkFS.style.display = "inline-flex";
+      } else {
+        examLinkFS.href = "#";
+        examLinkFS.style.display = "none";
+      }
+    }
     document.getElementById("examResultSummary").textContent = summary;
     resultBox.classList.add("show");
 
     // Also update right-hand export result box so links remain accessible after closing modal
     const linkQP = document.getElementById("linkDownloadQP");
     const linkMS = document.getElementById("linkDownloadMS");
+    const linkFS = document.getElementById("linkOpenFormulaSheet");
     if (linkQP && linkMS) {
       linkQP.removeAttribute("download");
       linkMS.removeAttribute("download");
       linkQP.href = qpUrl;
       linkMS.href = msUrl;
+      if (linkFS) {
+        if (fsUrl) {
+          linkFS.removeAttribute("download");
+          linkFS.href = fsUrl;
+          linkFS.textContent = res.formulaSheetMeta.button_label || "📐 Open Formula Sheet";
+          linkFS.style.display = "inline-flex";
+        } else {
+          linkFS.href = "#";
+          linkFS.style.display = "none";
+        }
+      }
       document.getElementById("exportSummaryText").textContent = summary;
       document.getElementById("exportDownloadsNote").textContent =
         "PDFs open directly in a new browser tab without auto-downloading. Use the buttons above to open either PDF anytime.";

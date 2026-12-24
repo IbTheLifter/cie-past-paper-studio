@@ -19,6 +19,23 @@ const CIEPdfEngine = (() => {
   const PAGE_CANVAS_MAX = 24;
 
   const SLICE_BLOB_CACHE = new Map();    // cacheKey -> blobUrl
+  const FORMULA_SHEET_CACHE = new Map(); // file -> Uint8Array
+
+  async function fetchFormulaSheetBytes(formulaSheetMeta) {
+    if (!formulaSheetMeta || !formulaSheetMeta.file) return null;
+    const relPath = String(formulaSheetMeta.file).replace(/^\.?\//, "");
+    if (FORMULA_SHEET_CACHE.has(relPath)) {
+      return FORMULA_SHEET_CACHE.get(relPath);
+    }
+    const res = await fetch(`./${relPath}`);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} fetching formula sheet ${relPath}`);
+    }
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    FORMULA_SHEET_CACHE.set(relPath, bytes);
+    return bytes;
+  }
 
   let cdnTemplate = "https://raw.githubusercontent.com/IbTheLifter/cie-pdfs-{shard}/main/{file}";
 
@@ -663,7 +680,7 @@ const CIEPdfEngine = (() => {
     return 112.0;
   }
 
-  function finalizeQpHeadersFooters(outDoc, fonts, colors, config, hasCover, calcMode) {
+  function finalizeQpHeadersFooters(outDoc, fonts, colors, config, hasCover, calcMode, formulaStartIdx = Infinity) {
     const H = 841.89;
     const { helv, hebo } = fonts;
     const { BLACK, SLATE, RULE_GRAY } = colors;
@@ -687,6 +704,9 @@ const CIEPdfEngine = (() => {
     const brandFooter = fitText(rawFooter, helv, 7.8, Math.max(80.0, centerX0 - 58.0));
 
     pages.forEach((page, idx) => {
+      if (idx >= formulaStartIdx) {
+        return; // Keep appended official formula/data/periodic table pages untouched
+      }
       const pNum = idx + 1;
       if (hasCover && idx === 0) {
         const pageCountNotice = `This document has ${totalPages} page${totalPages !== 1 ? "s" : ""}.`;
@@ -1012,7 +1032,35 @@ const CIEPdfEngine = (() => {
     if (qpDoc.getPageCount() > 1 && currY <= topMarginY + 2.0) {
       qpDoc.removePage(qpDoc.getPageCount() - 1);
     }
-    finalizeQpHeadersFooters(qpDoc, qpFonts, colors, config, includeCover && layoutMode === "official_cie", calcMode);
+
+    // Append full official Cambridge Formula / Data / Periodic Table Sheet at the VERY END of QP
+    let formulaSheetBytes = null;
+    let formulaPages = 0;
+    let formulaStartIdx = Infinity;
+    const formulaSheetMeta = config.formula_sheet && config.formula_sheet.file ? config.formula_sheet : null;
+    if (formulaSheetMeta) {
+      if (onProgress) onProgress("Appending official Formula Sheet...");
+      formulaSheetBytes = await fetchFormulaSheetBytes(formulaSheetMeta);
+      if (formulaSheetBytes && formulaSheetBytes.length > 0) {
+        const fsDoc = await PDFDocument.load(formulaSheetBytes, { ignoreEncryption: true });
+        const copiedFsPages = await qpDoc.copyPages(fsDoc, fsDoc.getPageIndices());
+        formulaStartIdx = qpDoc.getPageCount();
+        for (const fsPage of copiedFsPages) {
+          qpDoc.addPage(fsPage);
+        }
+        formulaPages = copiedFsPages.length;
+      }
+    }
+
+    finalizeQpHeadersFooters(
+      qpDoc,
+      qpFonts,
+      colors,
+      config,
+      includeCover && layoutMode === "official_cie",
+      calcMode,
+      formulaStartIdx
+    );
     const qpBytes = await qpDoc.save();
 
     // -------------------- 2. COMPILE OFFICIAL MARK SCHEME PDF --------------------
@@ -1183,8 +1231,11 @@ const CIEPdfEngine = (() => {
     return {
       qpBytes,
       msBytes,
+      formulaSheetBytes,
+      formulaSheetMeta,
       qpPages: qpDoc.getPageCount(),
       msPages: msDoc.getPageCount(),
+      formulaPages,
       totalMarks,
       questionCount: questions.length,
     };

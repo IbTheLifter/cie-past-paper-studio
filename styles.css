@@ -182,6 +182,14 @@ body {
   background: #065f46;
 }
 
+.btn-amber {
+  background: var(--amber);
+  color: #ffffff;
+}
+.btn-amber:hover:not(:disabled) {
+  background: #92400e;
+}
+
 .btn-outline {
   background: #ffffff;
   color: var(--text-main);
