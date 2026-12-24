@@ -350,6 +350,19 @@ const CIEPdfEngine = (() => {
     return await outDoc.embedPage(srcPage, clipBox, matrix);
   }
 
+  function formatExamDuration(durationMins) {
+    const total = Math.max(15, parseInt(durationMins, 10) || 45);
+    const hrs = Math.floor(total / 60);
+    const mins = total % 60;
+    if (hrs > 0 && mins > 0) {
+      return `${hrs} hour${hrs > 1 ? "s" : ""} ${mins} minute${mins !== 1 ? "s" : ""}`;
+    }
+    if (hrs > 0) {
+      return `${hrs} hour${hrs > 1 ? "s" : ""}`;
+    }
+    return `${mins} minutes`;
+  }
+
   function drawCieCoverPage(outDoc, fonts, colors, config, totalMarks, questionCount) {
     const W = 595.28;
     const H = 841.89;
@@ -363,15 +376,8 @@ const CIEPdfEngine = (() => {
     const paperCodeLabel = cleanLatin(config.paper_code_label || `${syllabusCode}/TOPICAL`);
     const title = fitText(config.title || "Topical Past Paper Examination (2027 Syllabus)", helv, 10.0, 355.0);
     const sessionLabel = fitText(config.session_label || "2027 Syllabus Series", hebo, 10.0, 120.0);
-    const durationMins = config.duration_minutes || Math.max(20, Math.round((totalMarks * 1.25) / 5) * 5);
-    const hrs = Math.floor(durationMins / 60);
-    const mins = durationMins % 60;
-    const durationStr =
-      hrs > 0 && mins > 0
-        ? `${hrs} hour${hrs > 1 ? "s" : ""} ${mins} minutes`
-        : hrs > 0
-        ? `${hrs} hour${hrs > 1 ? "s" : ""}`
-        : `${mins} minutes`;
+    const durationMins = config.duration_minutes || Math.max(15, Math.round((totalMarks * 1.25) / 5) * 5);
+    const durationStr = formatExamDuration(durationMins);
 
     drawTopText(page, H, "CANDIDATE", 56.7, 52, helv, 7.5, BLACK);
     drawTopText(page, H, "NAME", 56.7, 61, helv, 7.5, BLACK);
@@ -474,7 +480,8 @@ const CIEPdfEngine = (() => {
 
     const studentRaw = cleanLatin(config.student_name || "").trim();
     const studentDisp = studentRaw ? fitText(studentRaw, hebo, 9.0, 145.0) : "_____________________";
-    const durationMins = config.duration_minutes || Math.max(20, Math.round((totalMarks * 1.25) / 5) * 5);
+    const durationMins = config.duration_minutes || Math.max(15, Math.round((totalMarks * 1.25) / 5) * 5);
+    const durationStr = formatExamDuration(durationMins);
 
     drawTopRect(page, H, 42, 30, 553, 33, { color: NAVY });
     drawTopText(page, H, tutorBrand, 42, 50, tiro, 14.0, NAVY);
@@ -488,15 +495,15 @@ const CIEPdfEngine = (() => {
 
     const scoreTxt = `Score:  ____ / ${totalMarks}`;
     const ws = hebo.widthOfTextAtSize(scoreTxt, 9.2);
-    const midTxt = `Questions: ${questionCount}  |  Time: ${durationMins} min`;
-    const wm = helv.widthOfTextAtSize(midTxt, 8.8);
+    const midTxt = `Qs: ${questionCount}  |  Time: ${durationStr}`;
+    const wm = helv.widthOfTextAtSize(midTxt, 8.6);
 
     const scoreX = 545.0 - ws;
-    const midX = Math.max(235.0, scoreX - wm - 22.0);
+    const midX = Math.max(220.0, scoreX - wm - 18.0);
     const studTxt = fitText(`Student: ${studentDisp}`, hebo, 9.0, midX - 58.0);
 
     drawTopText(page, H, studTxt, 50, 93.5, hebo, 9.0, BLACK);
-    drawTopText(page, H, midTxt, midX, 93.5, helv, 8.8, SLATE);
+    drawTopText(page, H, midTxt, midX, 93.5, helv, 8.6, SLATE);
     drawTopText(page, H, scoreTxt, scoreX, 93.5, hebo, 9.2, NAVY);
 
     return 112.0;
@@ -508,6 +515,9 @@ const CIEPdfEngine = (() => {
     const { BLACK, SLATE, RULE_GRAY } = colors;
     const layoutMode = config.layout_mode || "official_cie";
     const codeStr = cleanLatin(`${config.syllabus_code || ""}/TOPICAL/2027`);
+    const pages = outDoc.getPages();
+    const totalPages = pages.length;
+
     const wc = helv.widthOfTextAtSize(codeStr, 7.8);
     const centerX0 = 297.6 - wc / 2.0;
 
@@ -517,17 +527,21 @@ const CIEPdfEngine = (() => {
         : "(c) Cambridge Past Paper Compilation (2020-2026)";
     const brandFooter = fitText(rawFooter, helv, 7.8, Math.max(80.0, centerX0 - 58.0));
 
-    const pages = outDoc.getPages();
-    const totalPages = pages.length;
     pages.forEach((page, idx) => {
       const pNum = idx + 1;
       if (hasCover && idx === 0) {
+        const pageCountNotice = `This document has ${totalPages} page${totalPages !== 1 ? "s" : ""}.`;
+        drawTopText(page, H, pageCountNotice, 56.7, 736, hebo, 9.2, BLACK);
         if (totalPages > 1) {
           drawTopText(page, H, "[Turn over", 488, 796, hebo, 10, BLACK);
         }
         return;
       }
-      if (!(layoutMode === "tutor_branded" && idx === 0)) {
+      if (layoutMode === "tutor_branded" && idx === 0) {
+        const pgTag = `${totalPages} page${totalPages !== 1 ? "s" : ""}`;
+        const wpg = helv.widthOfTextAtSize(pgTag, 7.8);
+        drawTopText(page, H, pgTag, 553 - wpg, 22, helv, 7.8, SLATE);
+      } else {
         const pStr = String(pNum);
         const wp = hebo.widthOfTextAtSize(pStr, 10.0);
         drawTopText(page, H, pStr, 297.6 - wp / 2.0, 38, hebo, 10.0, BLACK);
@@ -613,6 +627,28 @@ const CIEPdfEngine = (() => {
       currY = topMarginY;
     }
 
+    const mcqQs = questions.filter((q) => q.paper_type === "mcq" || !!q.mcq_answer);
+    const structQs = questions.filter((q) => !(q.paper_type === "mcq" || !!q.mcq_answer));
+    const hasMixedSections = mcqQs.length > 0 && structQs.length > 0;
+    const mcqMarks = mcqQs.reduce((acc, q) => acc + (parseInt(q.marks, 10) || 1), 0);
+    const structMarks = structQs.reduce((acc, q) => acc + (parseInt(q.marks, 10) || 1), 0);
+    let currentSection = null;
+
+    const drawSectionDivider = (page, y, label, rightMeta) => {
+      drawTopRect(page, H, destX0, y, destX0 + destWidth, y + 20.0, {
+        color: colors.LIGHT_BG,
+        borderColor: colors.NAVY,
+        borderWidth: 0.7,
+      });
+      drawTopRect(page, H, destX0, y, destX0 + 3.5, y + 20.0, { color: colors.NAVY });
+      drawTopText(page, H, label, destX0 + 10, y + 13.5, qpFonts.hebo, 9.0, colors.NAVY);
+      if (rightMeta) {
+        const wm = qpFonts.helv.widthOfTextAtSize(rightMeta, 8.2);
+        drawTopText(page, H, rightMeta, destX0 + destWidth - wm - 8, y + 13.3, qpFonts.helv, 8.2, colors.SLATE);
+      }
+      return y + 28.0;
+    };
+
     for (let idx = 0; idx < questions.length; idx++) {
       const qIdx = idx + 1;
       const q = questions[idx];
@@ -620,19 +656,36 @@ const CIEPdfEngine = (() => {
       const slices = q.qp_slices || [];
       if (!srcDoc || !slices.length) continue;
 
+      const isMcq = q.paper_type === "mcq" || !!q.mcq_answer;
+      const targetSection = isMcq ? "mcq" : "structured";
+      const needSectionBar = hasMixedSections && targetSection !== currentSection;
+
       const hasMetaBar = showTopicTag || showSourceOnQp;
       const metaH = hasMetaBar ? 18.0 : 0.0;
+      const secH = needSectionBar ? 28.0 : 0.0;
 
       const b0W = Math.max(10.0, slices[0].x1 - slices[0].x0);
       const b0H = (slices[0].y1 - slices[0].y0) * (destWidth / b0W);
-      const minKeepH = Math.min(maxPageY - topMarginY - 10, metaH + Math.min(b0H, 320.0));
+      const minKeepH = Math.min(maxPageY - topMarginY - 10, secH + metaH + Math.min(b0H, 320.0));
 
       if (currY + minKeepH > maxPageY && currY > 125.0) {
         currPage = qpDoc.addPage([W, H]);
         currY = topMarginY;
       }
 
-      if (qIdx > 1 && currY > 125.0) {
+      if (needSectionBar) {
+        if (qIdx > 1 && currY > 125.0) {
+          currY += 4.0;
+        }
+        const secLabel = isMcq
+          ? "SECTION A: MULTIPLE CHOICE QUESTIONS"
+          : "SECTION B: STRUCTURED / THEORY QUESTIONS";
+        const secMeta = isMcq
+          ? `${mcqQs.length} question${mcqQs.length !== 1 ? "s" : ""}  |  ${mcqMarks} mark${mcqMarks !== 1 ? "s" : ""}`
+          : `${structQs.length} question${structQs.length !== 1 ? "s" : ""}  |  ${structMarks} mark${structMarks !== 1 ? "s" : ""}`;
+        currY = drawSectionDivider(currPage, currY, secLabel, secMeta);
+        currentSection = targetSection;
+      } else if (qIdx > 1 && currY > 125.0) {
         drawTopLine(currPage, H, destX0, currY - 6.0, destX0 + destWidth, currY - 6.0, 0.7, colors.RULE_GRAY);
         currY += 2.0;
       }
@@ -905,6 +958,7 @@ const CIEPdfEngine = (() => {
     enqueuePreviewRender,
     renderSlicesPreviewUrl,
     renderFullPageForCrop,
+    formatExamDuration,
     compileQuestionPaperAndMarkScheme,
   };
 })();

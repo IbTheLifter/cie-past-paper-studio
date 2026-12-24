@@ -37,7 +37,7 @@
     </div>
 
     <div class="topbar-actions">
-      <button class="btn btn-ghost-light" id="btnOpenUpload">📂 Upload Local PDFs</button>
+      <button class="btn btn-sky" id="btnOpenMakeExam">📝 Make Exam</button>
     </div>
   </header>
 
@@ -245,6 +245,131 @@
     </aside>
 
   </main>
+
+  <!-- Modal: Make Custom Exam (Strict 2027 Topic Exclusivity) -->
+  <div class="modal-backdrop" id="modalMakeExam">
+    <div class="modal modal-exam">
+      <div class="modal-header">
+        <h3>📝 Make Exam &mdash; Custom Cambridge CIE Paper (2020&ndash;2026 &bull; 2027 Syllabus)</h3>
+        <button class="btn btn-ghost-light btn-sm" onclick="closeModal('modalMakeExam')">✕</button>
+      </div>
+      <div class="modal-body exam-modal-body">
+        <div class="exam-grid">
+          <!-- Left Column: Level, Subject & Multi-Select Topics -->
+          <div class="exam-col">
+            <div class="row-2">
+              <div class="form-group">
+                <label>Exam Level</label>
+                <div class="seg-group exam-level-toggle" id="examLevelToggle">
+                  <button type="button" class="seg-btn active" data-level="IGCSE">IGCSE</button>
+                  <button type="button" class="seg-btn" data-level="AS">AS Level</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Subject</label>
+                <select id="examSubjectSelect" class="input"></select>
+              </div>
+            </div>
+
+            <div class="exam-topics-header">
+              <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;">2027 Topics &amp; Subtopics</label>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="badge badge-topic" id="examStrictCountBadge">0 strict Qs</span>
+                <button type="button" class="btn btn-outline btn-sm" id="btnExamSelectAllTopics">Select All</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnExamClearTopics">Clear</button>
+              </div>
+            </div>
+
+            <div class="exam-topics-box" id="examTopicsChecklist">
+              <div style="font-size:12px;color:#64748b;padding:12px;text-align:center;">Loading subject topics...</div>
+            </div>
+
+            <div class="exam-exclusivity-note">
+              <strong>Strict topic exclusivity active:</strong> Only verified 2027 syllabus questions with official mark schemes and confidence &gt; 0.43 are included &mdash; and <em>every</em> topic tagged on a question must be checked above (no cross-topic bleed).
+            </div>
+          </div>
+
+          <!-- Right Column: Difficulty, Counts, Duration, Layout -->
+          <div class="exam-col">
+            <div class="form-group">
+              <label>Difficulty Mix</label>
+              <select id="examDifficultySelect" class="input">
+                <option value="balanced" selected>Balanced (Real Exam Mix ~30% Easy / 45% Med / 25% Hard)</option>
+                <option value="easy">Easy / Foundation</option>
+                <option value="medium">Medium / Standard</option>
+                <option value="hard">Hard / Challenging (A* Prep)</option>
+              </select>
+              <div class="exam-diff-breakdown" id="examDiffBreakdown">Easy: 0 &bull; Medium: 0 &bull; Hard: 0</div>
+            </div>
+
+            <div class="exam-avail-banner" id="examAvailSummary">Available: 0 MCQs | 0 Structured</div>
+
+            <div class="row-2">
+              <div class="exam-count-card" id="examMcqSection">
+                <label id="examMcqLabel" for="examMcqCount">MCQ Questions</label>
+                <input type="number" id="examMcqCount" class="input" min="0" max="100" value="10" />
+                <span class="exam-count-hint" id="examMcqHint">Max: 0</span>
+              </div>
+              <div class="exam-count-card" id="examStructSection">
+                <label id="examStructLabel" for="examStructCount">Structured / Theory</label>
+                <input type="number" id="examStructCount" class="input" min="0" max="50" value="4" />
+                <span class="exam-count-hint" id="examStructHint">Max: 0</span>
+              </div>
+            </div>
+
+            <div class="exam-stats-row">
+              <div class="metric-card">
+                <div class="metric-val" id="examMetricQs">0</div>
+                <div class="metric-lbl">Questions</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-val" id="examMetricMarks">0</div>
+                <div class="metric-lbl">Est. Marks</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-val" style="font-size:14px;line-height:22px;" id="examMetricTime">0 min</div>
+                <div class="metric-lbl">Exam Time</div>
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label>Custom Duration (Mins)</label>
+                <input type="number" id="examDurationMins" class="input" min="15" max="300" placeholder="Auto" />
+              </div>
+              <div class="form-group">
+                <label>Exam Layout Style</label>
+                <div class="layout-toggle" id="examLayoutToggle">
+                  <button type="button" class="layout-opt active" data-layout="official_cie">Official CIE</button>
+                  <button type="button" class="layout-opt" data-layout="tutor_branded">Tutor Branded</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Exam Title</label>
+              <input type="text" id="examTitle" class="input" value="Topical Practice Examination" />
+            </div>
+
+            <div class="status-toast" id="examStatusToast"></div>
+
+            <div class="export-result" id="examResultBox">
+              <div style="font-weight:700;color:#065f46;" id="examResultSummary">Exam ready!</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <a id="examLinkQP" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm">📄 Open Exam Question Paper</a>
+                <a id="examLinkMS" href="#" target="_blank" rel="noopener" class="btn btn-emerald btn-sm">✓ Open Exam Mark Scheme</a>
+              </div>
+              <div style="font-size:10.5px;color:#047857;">Opens directly in a new browser tab &mdash; nothing is auto-downloaded to your device.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalMakeExam')">Close</button>
+        <button type="button" class="btn btn-primary" id="btnGenerateExam">📝 Generate Exam PDF</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Modal: Upload Local CIE PDFs in Browser -->
   <div class="modal-backdrop" id="modalUpload">

@@ -913,11 +913,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
   });
 
-  document.getElementById("btnOpenUpload").onclick = () => {
-    document.getElementById("upFallbackCode").value = state.activeSyllabus;
-    document.getElementById("uploadStatus").classList.remove("show");
-    openModal("modalUpload");
+  document.getElementById("btnOpenMakeExam").onclick = () => {
+    openMakeExamModal();
   };
+
+  const btnOpenUpload = document.getElementById("btnOpenUpload");
+  if (btnOpenUpload) {
+    btnOpenUpload.onclick = () => {
+      document.getElementById("upFallbackCode").value = state.activeSyllabus;
+      document.getElementById("uploadStatus").classList.remove("show");
+      openModal("modalUpload");
+    };
+  }
+
+  initMakeExamModal();
 
   document.getElementById("btnRunUpload").onclick = async () => {
     const inp = document.getElementById("uploadFilesInput");
@@ -1113,3 +1122,716 @@ document.addEventListener("DOMContentLoaded", async () => {
   await loadQuestions();
   renderCart();
 });
+
+// ============================================================================
+// MAKE EXAM MODAL — STRICT 2027 TOPIC EXCLUSIVITY & REAL EXAM BUILDER
+// ============================================================================
+const examState = {
+  level: "IGCSE",
+  syllabusCode: "0580",
+  selectedTopicIds: new Set(),
+  layoutMode: "official_cie",
+  difficulty: "balanced",
+  bank: [],
+  paperInfo: { mcqPapers: [], structPapers: [], mcqLabel: "MCQ", structLabel: "Structured / Theory" },
+  lastBlobUrls: [],
+  isLoading: false,
+};
+
+function isPracticalTopicId(tid) {
+  const s = String(tid || "").trim().toUpperCase();
+  return s === "PR" || s === "PR.1" || s.startsWith("PR.");
+}
+
+function isPracticalQuestion(q) {
+  if (!q) return false;
+  if (isPracticalTopicId(q.parent_topic_id) || isPracticalTopicId(q.topic_id)) return true;
+  if (Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.some((id) => isPracticalTopicId(id))) return true;
+  if (Array.isArray(q.matched_parent_ids) && q.matched_parent_ids.some((id) => isPracticalTopicId(id))) return true;
+  return false;
+}
+
+function hasPracticalSelected(selectedTopicIds) {
+  if (!selectedTopicIds) return false;
+  for (const id of selectedTopicIds) {
+    if (isPracticalTopicId(id)) return true;
+  }
+  return false;
+}
+
+function isStrictlyInTopics(q, selectedTopicIds, allowPractical = false) {
+  if (!q) return false;
+  if (q.is_2027_valid === false) return false;
+  if (q.has_mark_scheme !== true) return false;
+  const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
+  if (conf <= 0.43) return false;
+  if (!allowPractical && isPracticalQuestion(q)) return false;
+  if (!selectedTopicIds || selectedTopicIds.size === 0) return false;
+
+  const primaryId = String(q.topic_id ?? "");
+  if (!primaryId || !selectedTopicIds.has(primaryId)) return false;
+
+  const matched =
+    Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.length > 0
+      ? q.matched_topic_ids
+      : [q.topic_id];
+  for (const tid of matched) {
+    if (!selectedTopicIds.has(String(tid ?? ""))) return false;
+  }
+  return true;
+}
+
+function classifyQuestionDifficulty(q) {
+  const code = String(q.syllabus_code || "");
+  const pNum = String(q.paper_number || String(q.variant || "")[0] || "");
+  const qNum = parseInt(q.question_number, 10) || 1;
+  const marks = parseInt(q.marks, 10) || 1;
+  const isMcq = q.paper_type === "mcq" || !!q.mcq_answer;
+
+  // IGCSE Core papers (0580/0625/0610/0620/0654/0607 Papers 1 & 3)
+  const isCoreSubject = ["0580", "0625", "0610", "0620", "0654", "0607"].includes(code);
+  if (isCoreSubject && (pNum === "1" || pNum === "3")) {
+    if (marks >= 8 || qNum >= 18) return "medium";
+    return "easy";
+  }
+
+  // Extended / AS MCQ papers
+  if (isMcq) {
+    if (qNum <= 13) return "easy";
+    if (qNum <= 27) return "medium";
+    return "hard";
+  }
+
+  // Extended / AS Structured papers
+  if (marks <= 3 || qNum <= 2) return "easy";
+  if (marks >= 8 || (qNum >= 8 && marks >= 6)) return "hard";
+  return "medium";
+}
+
+function formatPaperListLabel(prefix, nums) {
+  const sorted = Array.from(nums).filter(Boolean).sort((a, b) => Number(a) - Number(b));
+  if (!sorted.length) return prefix;
+  if (sorted.length === 1) return `${prefix} (Paper ${sorted[0]})`;
+  if (sorted.length === 2) return `${prefix} (Papers ${sorted[0]} & ${sorted[1]})`;
+  return `${prefix} (Papers ${sorted.slice(0, -1).join(", ")} & ${sorted[sorted.length - 1]})`;
+}
+
+function detectSubjectPaperGroups(subj, bank, allowPractical = false) {
+  const mcqSet = new Set();
+  const structSet = new Set();
+
+  if (subj && Array.isArray(subj.papers)) {
+    for (const p of subj.papers) {
+      const pNum = String(p.number || "");
+      const isPractPaper = pNum === "3" && ["9700", "9701", "9702"].includes(subj.code)
+        || pNum === "6" && ["0610", "0620", "0625", "0654", "0607"].includes(subj.code);
+      if (isPractPaper && !allowPractical) continue;
+      if (p.type === "mcq") {
+        mcqSet.add(pNum);
+      } else {
+        structSet.add(pNum);
+      }
+    }
+  }
+
+  for (const q of bank || []) {
+    if (q.has_mark_scheme !== true) continue;
+    if (!allowPractical && isPracticalQuestion(q)) continue;
+    const pNum = String(q.paper_number || String(q.variant || "")[0] || "");
+    if (!pNum) continue;
+    if (q.paper_type === "mcq" || !!q.mcq_answer) {
+      mcqSet.add(pNum);
+    } else {
+      structSet.add(pNum);
+    }
+  }
+
+  // Ensure a paper number classified as MCQ isn't duplicated in structured
+  for (const m of mcqSet) structSet.delete(m);
+
+  const mcqPapers = Array.from(mcqSet).sort((a, b) => Number(a) - Number(b));
+  const structPapers = Array.from(structSet).sort((a, b) => Number(a) - Number(b));
+
+  return {
+    mcqPapers,
+    structPapers,
+    mcqLabel: mcqPapers.length
+      ? formatPaperListLabel("MCQ", mcqPapers)
+      : "No MCQ paper for this subject",
+    structLabel: structPapers.length
+      ? formatPaperListLabel("Structured / Theory", structPapers)
+      : "No Structured paper for this subject",
+  };
+}
+
+function deterministicYearSpread(items) {
+  // Group by year descending, then round-robin so picked exams span 2020-2026 cleanly
+  const byYear = new Map();
+  for (const q of items) {
+    const yr = parseInt(q.year, 10) || 2024;
+    if (!byYear.has(yr)) byYear.set(yr, []);
+    byYear.get(yr).push(q);
+  }
+  const years = Array.from(byYear.keys()).sort((a, b) => b - a);
+  const spread = [];
+  let round = 0;
+  let remaining = true;
+  while (remaining) {
+    remaining = false;
+    for (const yr of years) {
+      const arr = byYear.get(yr);
+      if (round < arr.length) {
+        spread.push(arr[round]);
+        remaining = true;
+      }
+    }
+    round++;
+  }
+  return spread;
+}
+
+function pickExamQuestions(pool, count, difficulty) {
+  const n = Math.min(Math.max(0, parseInt(count, 10) || 0), pool.length);
+  if (n <= 0) return [];
+
+  const buckets = { easy: [], medium: [], hard: [] };
+  for (const q of pool) {
+    const d = classifyQuestionDifficulty(q);
+    buckets[d].push(q);
+  }
+  const spreadBuckets = {
+    easy: deterministicYearSpread(buckets.easy),
+    medium: deterministicYearSpread(buckets.medium),
+    hard: deterministicYearSpread(buckets.hard),
+  };
+
+  const picked = [];
+  const usedIds = new Set();
+
+  const takeFrom = (key, limit) => {
+    let added = 0;
+    for (const q of spreadBuckets[key]) {
+      if (picked.length >= n || added >= limit) break;
+      if (usedIds.has(q.id)) continue;
+      picked.push(q);
+      usedIds.add(q.id);
+      added++;
+    }
+  };
+
+  if (difficulty === "balanced") {
+    const targetEasy = Math.round(n * 0.30);
+    const targetHard = Math.round(n * 0.25);
+    const targetMed = Math.max(0, n - targetEasy - targetHard);
+    takeFrom("easy", targetEasy);
+    takeFrom("medium", targetMed);
+    takeFrom("hard", targetHard);
+    // Graceful fallback if any bucket is smaller than target
+    takeFrom("medium", n);
+    takeFrom("easy", n);
+    takeFrom("hard", n);
+  } else if (difficulty === "easy") {
+    takeFrom("easy", n);
+    takeFrom("medium", n);
+    takeFrom("hard", n);
+  } else if (difficulty === "medium") {
+    takeFrom("medium", n);
+    takeFrom("easy", n);
+    takeFrom("hard", n);
+  } else if (difficulty === "hard") {
+    takeFrom("hard", n);
+    takeFrom("medium", n);
+    takeFrom("easy", n);
+  }
+
+  // Order within section: easy -> medium -> hard
+  const orderRank = { easy: 0, medium: 1, hard: 2 };
+  picked.sort((a, b) => orderRank[classifyQuestionDifficulty(a)] - orderRank[classifyQuestionDifficulty(b)]);
+  return picked;
+}
+
+function getExamSubjectObj() {
+  return state.subjects.find((s) => s.code === examState.syllabusCode) || state.subjects[0] || null;
+}
+
+function getStrictEligiblePoolForExam() {
+  const allowPractical = hasPracticalSelected(examState.selectedTopicIds);
+  return examState.bank.filter((q) => isStrictlyInTopics(q, examState.selectedTopicIds, allowPractical));
+}
+
+function renderExamSubjectDropdown(preserveCode = null) {
+  const sel = document.getElementById("examSubjectSelect");
+  if (!sel) return;
+  const filtered = state.subjects.filter((s) => s.level === examState.level);
+  if (preserveCode && filtered.some((s) => s.code === preserveCode)) {
+    examState.syllabusCode = preserveCode;
+  } else if (!filtered.some((s) => s.code === examState.syllabusCode)) {
+    const withQs = filtered.find((s) => (state.countsBySubject[s.code] || 0) > 0);
+    examState.syllabusCode = (withQs || filtered[0] || { code: "0580" }).code;
+  }
+
+  sel.innerHTML = "";
+  for (const s of filtered) {
+    const cnt = state.countsBySubject[s.code] || 0;
+    const opt = document.createElement("option");
+    opt.value = s.code;
+    opt.textContent = `${s.code} — ${s.name}${cnt > 0 ? ` (${cnt} Qs)` : ""}`;
+    if (s.code === examState.syllabusCode) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function syncExamParentCheckboxStates() {
+  const box = document.getElementById("examTopicsChecklist");
+  if (!box) return;
+  box.querySelectorAll("input[data-exam-parent]").forEach((parentChk) => {
+    const gid = parentChk.dataset.examParent;
+    const children = Array.from(box.querySelectorAll(`input[data-exam-sub-parent="${gid}"]`));
+    if (!children.length) return;
+    const checkedCount = children.filter((c) => c.checked).length;
+    parentChk.checked = checkedCount === children.length;
+    parentChk.indeterminate = checkedCount > 0 && checkedCount < children.length;
+  });
+}
+
+function renderExamTopicsChecklist() {
+  const box = document.getElementById("examTopicsChecklist");
+  if (!box) return;
+  const subj = getExamSubjectObj();
+  if (!subj) {
+    box.innerHTML = `<div style="font-size:12px;color:#64748b;padding:12px;text-align:center;">No subject selected.</div>`;
+    return;
+  }
+
+  // Per-topic exclusive question counts (single-topic verified questions) for quick visual guidance
+  const perTopicCount = {};
+  for (const q of examState.bank) {
+    if (q.is_2027_valid === false || q.has_mark_scheme !== true) continue;
+    const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
+    if (conf <= 0.43) continue;
+    const tid = String(q.topic_id ?? "");
+    perTopicCount[tid] = (perTopicCount[tid] || 0) + 1;
+  }
+
+  box.innerHTML = "";
+  const frag = document.createDocumentFragment();
+
+  if (subj.has_subtopics && Array.isArray(subj.topic_groups) && subj.topic_groups.length > 0) {
+    for (const grp of subj.topic_groups) {
+      const isPractGrp = isPracticalTopicId(grp.id);
+      const grpEl = document.createElement("div");
+      grpEl.className = "exam-topic-group";
+
+      const pLabel = document.createElement("label");
+      pLabel.className = "exam-topic-parent";
+      pLabel.innerHTML = `
+        <input type="checkbox" data-exam-parent="${escapeHtml(grp.id)}" />
+        <span style="flex:1;">${escapeHtml(grp.name)}${isPractGrp ? `<span class="exam-topic-opt-tag">Optional</span>` : ""}</span>
+      `;
+      const parentChk = pLabel.querySelector("input");
+
+      const subListEl = document.createElement("div");
+      subListEl.className = "exam-topic-sublist";
+
+      for (const st of grp.subtopics || []) {
+        const sid = String(st.id);
+        const sCnt = perTopicCount[sid] || 0;
+        const sLabel = document.createElement("label");
+        sLabel.className = "exam-topic-sub";
+        sLabel.innerHTML = `
+          <span class="exam-topic-sub-left">
+            <input type="checkbox" data-exam-sub="${escapeHtml(sid)}" data-exam-sub-parent="${escapeHtml(grp.id)}" ${examState.selectedTopicIds.has(sid) ? "checked" : ""} />
+            <span>${escapeHtml(st.name)}</span>
+          </span>
+          <span class="topic-count">${sCnt}</span>
+        `;
+        const sChk = sLabel.querySelector("input");
+        sChk.onchange = () => {
+          if (sChk.checked) {
+            examState.selectedTopicIds.add(sid);
+          } else {
+            examState.selectedTopicIds.delete(sid);
+          }
+          syncExamParentCheckboxStates();
+          refreshExamMetricsAndAvailability();
+        };
+        subListEl.appendChild(sLabel);
+      }
+
+      parentChk.onchange = () => {
+        const checked = parentChk.checked;
+        for (const st of grp.subtopics || []) {
+          const sid = String(st.id);
+          if (checked) {
+            examState.selectedTopicIds.add(sid);
+          } else {
+            examState.selectedTopicIds.delete(sid);
+          }
+        }
+        subListEl.querySelectorAll("input[data-exam-sub]").forEach((c) => {
+          c.checked = checked;
+        });
+        parentChk.indeterminate = false;
+        refreshExamMetricsAndAvailability();
+      };
+
+      grpEl.appendChild(pLabel);
+      grpEl.appendChild(subListEl);
+      frag.appendChild(grpEl);
+    }
+  } else {
+    const grpEl = document.createElement("div");
+    grpEl.className = "exam-topic-group";
+    const subListEl = document.createElement("div");
+    subListEl.className = "exam-topic-sublist";
+    subListEl.style.paddingLeft = "8px";
+
+    for (const t of subj.topics || []) {
+      const tid = String(t.id);
+      const tCnt = perTopicCount[tid] || 0;
+      const isPract = isPracticalTopicId(tid);
+      const sLabel = document.createElement("label");
+      sLabel.className = "exam-topic-sub";
+      sLabel.innerHTML = `
+        <span class="exam-topic-sub-left">
+          <input type="checkbox" data-exam-sub="${escapeHtml(tid)}" ${examState.selectedTopicIds.has(tid) ? "checked" : ""} />
+          <span>${escapeHtml(t.name)}${isPract ? `<span class="exam-topic-opt-tag">Optional</span>` : ""}</span>
+        </span>
+        <span class="topic-count">${tCnt}</span>
+      `;
+      const sChk = sLabel.querySelector("input");
+      sChk.onchange = () => {
+        if (sChk.checked) {
+          examState.selectedTopicIds.add(tid);
+        } else {
+          examState.selectedTopicIds.delete(tid);
+        }
+        refreshExamMetricsAndAvailability();
+      };
+      subListEl.appendChild(sLabel);
+    }
+    grpEl.appendChild(subListEl);
+    frag.appendChild(grpEl);
+  }
+
+  box.appendChild(frag);
+  syncExamParentCheckboxStates();
+}
+
+function selectAllExamTopics(includePractical = false) {
+  const subj = getExamSubjectObj();
+  examState.selectedTopicIds.clear();
+  if (!subj) return;
+  if (subj.has_subtopics && Array.isArray(subj.topic_groups)) {
+    for (const grp of subj.topic_groups) {
+      if (!includePractical && isPracticalTopicId(grp.id)) continue;
+      for (const st of grp.subtopics || []) {
+        if (!includePractical && isPracticalTopicId(st.id)) continue;
+        examState.selectedTopicIds.add(String(st.id));
+      }
+    }
+  } else {
+    for (const t of subj.topics || []) {
+      if (!includePractical && isPracticalTopicId(t.id)) continue;
+      examState.selectedTopicIds.add(String(t.id));
+    }
+  }
+  const box = document.getElementById("examTopicsChecklist");
+  if (box) {
+    box.querySelectorAll("input[data-exam-sub]").forEach((c) => {
+      c.checked = examState.selectedTopicIds.has(c.dataset.examSub);
+    });
+    syncExamParentCheckboxStates();
+  }
+  refreshExamMetricsAndAvailability();
+}
+
+function refreshExamMetricsAndAvailability() {
+  const subj = getExamSubjectObj();
+  const allowPractical = hasPracticalSelected(examState.selectedTopicIds);
+  const paperInfo = detectSubjectPaperGroups(subj, examState.bank, allowPractical);
+  examState.paperInfo = paperInfo;
+
+  const eligible = getStrictEligiblePoolForExam();
+  const mcqPool = eligible.filter((q) => q.paper_type === "mcq" || !!q.mcq_answer);
+  const structPool = eligible.filter((q) => !(q.paper_type === "mcq" || !!q.mcq_answer));
+
+  const diffCounts = { easy: 0, medium: 0, hard: 0 };
+  for (const q of eligible) {
+    diffCounts[classifyQuestionDifficulty(q)]++;
+  }
+
+  document.getElementById("examStrictCountBadge").textContent = `${eligible.length} strict Q${eligible.length !== 1 ? "s" : ""}`;
+  document.getElementById("examDiffBreakdown").textContent =
+    `Available in checked topics — Easy: ${diffCounts.easy} • Medium: ${diffCounts.medium} • Hard: ${diffCounts.hard}`;
+  document.getElementById("examAvailSummary").textContent =
+    `Available: ${mcqPool.length} MCQ${mcqPool.length !== 1 ? "s" : ""} | ${structPool.length} Structured`;
+
+  const hasMcqPapers = paperInfo.mcqPapers.length > 0;
+  const hasStructPapers = paperInfo.structPapers.length > 0;
+
+  const mcqCard = document.getElementById("examMcqSection");
+  const mcqLabel = document.getElementById("examMcqLabel");
+  const mcqInp = document.getElementById("examMcqCount");
+  const mcqHint = document.getElementById("examMcqHint");
+  mcqLabel.textContent = paperInfo.mcqLabel;
+  mcqCard.classList.toggle("disabled", !hasMcqPapers);
+  mcqInp.disabled = !hasMcqPapers;
+  if (!hasMcqPapers) {
+    mcqInp.value = 0;
+    mcqHint.textContent = "No MCQ paper for this subject";
+  } else {
+    mcqInp.max = Math.max(0, mcqPool.length);
+    const curMcq = parseInt(mcqInp.value, 10);
+    if (!Number.isFinite(curMcq) || curMcq < 0) mcqInp.value = 0;
+    else if (curMcq > mcqPool.length) mcqInp.value = mcqPool.length;
+    mcqHint.textContent = `Available: ${mcqPool.length}`;
+  }
+
+  const structCard = document.getElementById("examStructSection");
+  const structLabel = document.getElementById("examStructLabel");
+  const structInp = document.getElementById("examStructCount");
+  const structHint = document.getElementById("examStructHint");
+  structLabel.textContent = paperInfo.structLabel;
+  structCard.classList.toggle("disabled", !hasStructPapers);
+  structInp.disabled = !hasStructPapers;
+  if (!hasStructPapers) {
+    structInp.value = 0;
+    structHint.textContent = "No Structured paper for this subject";
+  } else {
+    structInp.max = Math.max(0, structPool.length);
+    const curStr = parseInt(structInp.value, 10);
+    if (!Number.isFinite(curStr) || curStr < 0) structInp.value = 0;
+    else if (curStr > structPool.length) structInp.value = structPool.length;
+    structHint.textContent = `Available: ${structPool.length}`;
+  }
+
+  const reqMcq = hasMcqPapers ? Math.min(mcqPool.length, Math.max(0, parseInt(mcqInp.value, 10) || 0)) : 0;
+  const reqStruct = hasStructPapers ? Math.min(structPool.length, Math.max(0, parseInt(structInp.value, 10) || 0)) : 0;
+
+  const previewMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty);
+  const previewStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty);
+  const combined = previewMcqs.concat(previewStructs);
+
+  const totalQs = combined.length;
+  const totalMarks = combined.reduce((acc, q) => acc + (parseInt(q.marks, 10) || 1), 0);
+  const autoMins = totalQs ? Math.max(15, Math.round((totalMarks * 1.25) / 5) * 5) : 0;
+  const customMins = parseInt(document.getElementById("examDurationMins").value, 10);
+  const effMins = Number.isFinite(customMins) && customMins >= 15 ? customMins : autoMins;
+
+  document.getElementById("examMetricQs").textContent = totalQs;
+  document.getElementById("examMetricMarks").textContent = totalMarks;
+  document.getElementById("examMetricTime").textContent =
+    effMins > 0 ? CIEPdfEngine.formatExamDuration(effMins) : "0 min";
+}
+
+async function loadExamSubjectBank(code, resetTopics = true) {
+  examState.isLoading = true;
+  const box = document.getElementById("examTopicsChecklist");
+  const toast = document.getElementById("examStatusToast");
+  if (toast) toast.classList.remove("show");
+  const resultBox = document.getElementById("examResultBox");
+  if (resultBox) resultBox.classList.remove("show");
+  if (box) {
+    box.innerHTML = `<div style="font-size:12px;color:#64748b;padding:18px;text-align:center;">Loading 2020–2026 question bank for ${escapeHtml(code)}...</div>`;
+  }
+
+  const bank = await ensureSubjectBankLoaded(code);
+  examState.bank = bank;
+  examState.isLoading = false;
+
+  const subj = getExamSubjectObj();
+  if (subj) {
+    document.getElementById("examTitle").value = `${subj.name} — Custom Practice Examination`;
+  }
+
+  if (resetTopics) {
+    examState.selectedTopicIds.clear();
+    selectAllExamTopics(false);
+  }
+  renderExamTopicsChecklist();
+
+  // Set sensible default counts for newly loaded subject
+  const paperInfo = detectSubjectPaperGroups(subj, bank, false);
+  const mcqInp = document.getElementById("examMcqCount");
+  const structInp = document.getElementById("examStructCount");
+  mcqInp.value = paperInfo.mcqPapers.length ? 10 : 0;
+  structInp.value = paperInfo.structPapers.length ? (paperInfo.mcqPapers.length ? 4 : 6) : 0;
+
+  refreshExamMetricsAndAvailability();
+}
+
+async function openMakeExamModal() {
+  examState.level = state.activeLevel;
+  examState.syllabusCode = state.activeSyllabus;
+
+  document.querySelectorAll("#examLevelToggle .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.level === examState.level);
+  });
+  renderExamSubjectDropdown(state.activeSyllabus);
+  openModal("modalMakeExam");
+  await loadExamSubjectBank(examState.syllabusCode, true);
+}
+
+async function generateCustomExam() {
+  const toast = document.getElementById("examStatusToast");
+  const resultBox = document.getElementById("examResultBox");
+  const btn = document.getElementById("btnGenerateExam");
+  toast.classList.remove("show");
+  resultBox.classList.remove("show");
+
+  if (examState.isLoading) return;
+  if (examState.selectedTopicIds.size === 0) {
+    toast.textContent = "Please check at least one 2027 topic or subtopic.";
+    toast.classList.add("show");
+    return;
+  }
+
+  const eligible = getStrictEligiblePoolForExam();
+  const mcqPool = eligible.filter((q) => q.paper_type === "mcq" || !!q.mcq_answer);
+  const structPool = eligible.filter((q) => !(q.paper_type === "mcq" || !!q.mcq_answer));
+
+  const reqMcq = Math.max(0, parseInt(document.getElementById("examMcqCount").value, 10) || 0);
+  const reqStruct = Math.max(0, parseInt(document.getElementById("examStructCount").value, 10) || 0);
+
+  const pickedMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty);
+  const pickedStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty);
+  // Always order MCQs first (Section A) then Structured/Theory (Section B)
+  const selectedQuestions = pickedMcqs.concat(pickedStructs);
+
+  if (!selectedQuestions.length) {
+    toast.textContent = "No strictly-exclusive questions available for the selected topics and counts.";
+    toast.classList.add("show");
+    return;
+  }
+
+  const subj = getExamSubjectObj();
+  const totalMarks = selectedQuestions.reduce((acc, q) => acc + (parseInt(q.marks, 10) || 1), 0);
+  const autoMins = Math.max(15, Math.round((totalMarks * 1.25) / 5) * 5);
+  const customMins = parseInt(document.getElementById("examDurationMins").value, 10);
+  const durationMins = Number.isFinite(customMins) && customMins >= 15 ? customMins : autoMins;
+  const isTutor = examState.layoutMode === "tutor_branded";
+
+  const config = {
+    layout_mode: examState.layoutMode,
+    include_cover: !isTutor,
+    renumber_questions: true,
+    show_topic_tag: isTutor,
+    show_source_on_qp: false,
+    title: document.getElementById("examTitle").value.trim() || `${subj ? subj.name : ""} Practice Examination`,
+    syllabus_code: subj ? subj.code : examState.syllabusCode,
+    subject_name: subj ? subj.name : examState.syllabusCode,
+    level: subj ? subj.level : examState.level,
+    session_label: "2027 Syllabus Series",
+    duration_minutes: durationMins,
+    tutor_brand: document.getElementById("cfgTutorBrand")?.value.trim() || "Cambridge IGCSE & AS Academic Mentorship",
+    tutor_name: document.getElementById("cfgTutorName")?.value.trim() || "Ibraheem Qasem",
+    tutor_contact: document.getElementById("cfgTutorContact")?.value.trim() || "+965 6672 1260",
+    student_name: document.getElementById("cfgStudentName")?.value.trim() || "",
+  };
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Building Exam PDF...";
+
+  try {
+    const res = await CIEPdfEngine.compileQuestionPaperAndMarkScheme(
+      selectedQuestions,
+      config,
+      (msg) => {
+        btn.textContent = `⏳ ${msg}`;
+      }
+    );
+
+    for (const oldUrl of examState.lastBlobUrls) {
+      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+    }
+    const qpBlob = new Blob([res.qpBytes], { type: "application/pdf" });
+    const msBlob = new Blob([res.msBytes], { type: "application/pdf" });
+    const qpUrl = URL.createObjectURL(qpBlob);
+    const msUrl = URL.createObjectURL(msBlob);
+    examState.lastBlobUrls = [qpUrl, msUrl];
+
+    const summary = `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks, ${CIEPdfEngine.formatExamDuration(durationMins)}) • QP: ${res.qpPages}p | MS: ${res.msPages}p`;
+
+    // Update modal result box (open in new tab, NO auto-download)
+    const examLinkQP = document.getElementById("examLinkQP");
+    const examLinkMS = document.getElementById("examLinkMS");
+    examLinkQP.removeAttribute("download");
+    examLinkMS.removeAttribute("download");
+    examLinkQP.href = qpUrl;
+    examLinkMS.href = msUrl;
+    document.getElementById("examResultSummary").textContent = summary;
+    resultBox.classList.add("show");
+
+    // Also update right-hand export result box so links remain accessible after closing modal
+    const linkQP = document.getElementById("linkDownloadQP");
+    const linkMS = document.getElementById("linkDownloadMS");
+    if (linkQP && linkMS) {
+      linkQP.removeAttribute("download");
+      linkMS.removeAttribute("download");
+      linkQP.href = qpUrl;
+      linkMS.href = msUrl;
+      document.getElementById("exportSummaryText").textContent = summary;
+      document.getElementById("exportDownloadsNote").textContent =
+        "PDFs open directly in a new browser tab without auto-downloading. Use the buttons above to open either PDF anytime.";
+      document.getElementById("exportResult").classList.add("show");
+    }
+
+    window.open(qpUrl, "_blank", "noopener");
+  } catch (err) {
+    toast.textContent = "Error building exam PDF: " + err.message;
+    toast.classList.add("show");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📝 Generate Exam PDF";
+  }
+}
+
+function initMakeExamModal() {
+  document.querySelectorAll("#examLevelToggle .seg-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      document.querySelectorAll("#examLevelToggle .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      examState.level = btn.dataset.level;
+      renderExamSubjectDropdown(null);
+      await loadExamSubjectBank(examState.syllabusCode, true);
+    };
+  });
+
+  document.getElementById("examSubjectSelect").onchange = async (e) => {
+    examState.syllabusCode = e.target.value;
+    await loadExamSubjectBank(examState.syllabusCode, true);
+  };
+
+  document.getElementById("btnExamSelectAllTopics").onclick = () => selectAllExamTopics(false);
+  document.getElementById("btnExamClearTopics").onclick = () => {
+    examState.selectedTopicIds.clear();
+    const box = document.getElementById("examTopicsChecklist");
+    if (box) {
+      box.querySelectorAll("input[type='checkbox']").forEach((c) => {
+        c.checked = false;
+        c.indeterminate = false;
+      });
+    }
+    refreshExamMetricsAndAvailability();
+  };
+
+  document.getElementById("examDifficultySelect").onchange = (e) => {
+    examState.difficulty = e.target.value;
+    refreshExamMetricsAndAvailability();
+  };
+
+  document.getElementById("examMcqCount").oninput = refreshExamMetricsAndAvailability;
+  document.getElementById("examStructCount").oninput = refreshExamMetricsAndAvailability;
+  document.getElementById("examDurationMins").oninput = refreshExamMetricsAndAvailability;
+
+  document.querySelectorAll("#examLayoutToggle .layout-opt").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#examLayoutToggle .layout-opt").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      examState.layoutMode = btn.dataset.layout;
+    };
+  });
+
+  document.getElementById("btnGenerateExam").onclick = generateCustomExam;
+}
