@@ -1291,13 +1291,62 @@ function hasPracticalSelected(selectedTopicIds) {
   return false;
 }
 
-function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
+function getSelectedParentTopicIds(selectedTopicIds, subjObj = null) {
+  const parents = new Set();
+  if (!selectedTopicIds || selectedTopicIds.size === 0) return parents;
+  const subj = subjObj || (typeof getExamSubjectObj === "function" ? getExamSubjectObj() : null);
+  const subToParent = new Map();
+  if (subj) {
+    if (Array.isArray(subj.topic_groups)) {
+      for (const grp of subj.topic_groups) {
+        const gid = String(grp.id ?? "");
+        if (gid) subToParent.set(gid, gid);
+        for (const st of grp.subtopics || []) {
+          subToParent.set(String(st.id ?? ""), gid);
+        }
+      }
+    }
+    if (Array.isArray(subj.topics)) {
+      for (const t of subj.topics) {
+        const tid = String(t.id ?? "");
+        const pid = String(t.parent_id ?? tid);
+        if (tid && !subToParent.has(tid)) subToParent.set(tid, pid);
+      }
+    }
+  }
+  for (const id of selectedTopicIds) {
+    const sid = String(id ?? "");
+    if (!sid) continue;
+    if (subToParent.has(sid)) {
+      parents.add(subToParent.get(sid));
+    } else if (sid.includes(".")) {
+      parents.add(sid.split(".")[0]);
+    } else {
+      parents.add(sid);
+    }
+  }
+  return parents;
+}
+
+function allTouchedAllowed(touchedList, selectedParentIds, allowPractical = false) {
+  if (!Array.isArray(touchedList) || touchedList.length === 0) return true;
+  for (const t of touchedList) {
+    const ts = String(t ?? "");
+    if (!ts) continue;
+    if (!allowPractical && isPracticalTopicId(ts)) return false;
+    if (!selectedParentIds.has(ts)) return false;
+  }
+  return true;
+}
+
+function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, selectedParentIds = null) {
   if (!q) return null;
   if (q.is_2027_valid === false) return null;
   if (q.has_mark_scheme !== true) return null;
   const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
   if (conf <= 0.43) return null;
   if (!selectedTopicIds || selectedTopicIds.size === 0) return null;
+  const parentSet = selectedParentIds || getSelectedParentTopicIds(selectedTopicIds);
 
   const hasParts = q.parts && Array.isArray(q.parts.items) && q.parts.items.length >= 2;
   if (!allowPractical && !hasParts && isPracticalQuestion(q)) return null;
@@ -1320,10 +1369,14 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
         if (!selectedTopicIds.has(s)) return null;
       }
     }
+    if (!allTouchedAllowed(q.touched_topics, parentSet, allowPractical)) return null;
     return q;
   }
 
   // Question has segmented mixed-topic sub-parts -> surgical pruning!
+  // First: if the shared stem itself touches an unselected topic, exclude the entire question.
+  if (!allTouchedAllowed(q.parts.stem_touched_topics, parentSet, allowPractical)) return null;
+
   const items = q.parts.items;
   const partByLabel = new Map();
   const kept = [];
@@ -1336,9 +1389,11 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
     const pconf = p.conf !== undefined && p.conf !== null ? Number(p.conf) : 0.9;
 
     const blockedPractical = !allowPractical && isPracticalTopicId(ptid);
-    const isDirectMatch = !blockedPractical && ptid && selectedTopicIds.has(ptid);
+    const touchedOk = allTouchedAllowed(p.touched_topics, parentSet, allowPractical);
+    const isDirectMatch = !blockedPractical && touchedOk && ptid && selectedTopicIds.has(ptid);
     const isLowConfInherited =
       !blockedPractical &&
+      touchedOk &&
       pconf <= 0.45 &&
       primaryId &&
       selectedTopicIds.has(primaryId);
@@ -1364,6 +1419,7 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
         if (!selectedTopicIds.has(String(ptid ?? ""))) return null;
       }
     }
+    if (!allTouchedAllowed(q.touched_topics, parentSet, allowPractical)) return null;
     return q;
   }
 
@@ -1645,6 +1701,7 @@ function getExamSubjectObj() {
 
 function getStrictEligiblePoolForExam() {
   const allowPractical = hasPracticalSelected(examState.selectedTopicIds);
+  const selectedParentIds = getSelectedParentTopicIds(examState.selectedTopicIds, getExamSubjectObj());
   const is0580 = examState.syllabusCode === "0580";
   const out = [];
   for (const q of examState.bank) {
@@ -1652,7 +1709,7 @@ function getStrictEligiblePoolForExam() {
       const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
       if (qMode !== examState.calcMode) continue;
     }
-    const resolved = resolveQuestionForTopics(q, examState.selectedTopicIds, allowPractical);
+    const resolved = resolveQuestionForTopics(q, examState.selectedTopicIds, allowPractical, selectedParentIds);
     if (resolved) out.push(resolved);
   }
   return out;
@@ -1725,6 +1782,8 @@ function renderExamTopicsChecklist() {
     }
     const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
     if (conf <= 0.43) continue;
+    // Count only single-parent pure questions for accurate zero-leak guidance in Make Exam checklist
+    if (Array.isArray(q.touched_topics) && q.touched_topics.length > 1) continue;
     const tid = String(q.topic_id ?? "");
     perTopicCount[tid] = (perTopicCount[tid] || 0) + 1;
   }
