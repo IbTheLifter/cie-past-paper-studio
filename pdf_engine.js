@@ -771,6 +771,18 @@ const CIEPdfEngine = (() => {
           const maxRightX = destX0 + (65.0 - sl.x0) * effScale;
           const numX = Math.min(idealX, maxRightX - nw);
           drawTopText(currPage, H, numStr, numX, baseY, qpFonts.hebo, fsize, colors.BLACK);
+        } else if (renumber && sIdx === 0 && q.needs_num_badge) {
+          // Pruned question whose original (a) slice held num_mask -> place new question number cleanly in left gutter
+          const effScale = renderW / slW;
+          const fsize = Math.min(11.5, 11.0 * effScale);
+          const numStr = String(qIdx);
+          const nw = qpFonts.hebo.widthOfTextAtSize(numStr, fsize);
+          const idealX = destX0 + (49.6 - sl.x0) * effScale;
+          const maxRightX = destX0 + (65.0 - sl.x0) * effScale;
+          const numX = Math.max(destX0 + 1.0, Math.min(idealX, maxRightX - nw));
+          const baseY = currY + 19.0 * effScale;
+          drawTopRect(currPage, H, destX0 - 1.0, currY + 2.0, destX0 + (66.0 - sl.x0) * effScale, currY + 24.0 * effScale, { color: colors.WHITE });
+          drawTopText(currPage, H, numStr, numX, baseY, qpFonts.hebo, fsize, colors.BLACK);
         }
 
         currY += renderH + (sIdx < slices.length - 1 ? 3.0 : 14.0);

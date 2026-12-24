@@ -1159,26 +1159,151 @@ function hasPracticalSelected(selectedTopicIds) {
   return false;
 }
 
-function isStrictlyInTopics(q, selectedTopicIds, allowPractical = false) {
-  if (!q) return false;
-  if (q.is_2027_valid === false) return false;
-  if (q.has_mark_scheme !== true) return false;
+function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false) {
+  if (!q) return null;
+  if (q.is_2027_valid === false) return null;
+  if (q.has_mark_scheme !== true) return null;
   const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
-  if (conf <= 0.43) return false;
-  if (!allowPractical && isPracticalQuestion(q)) return false;
-  if (!selectedTopicIds || selectedTopicIds.size === 0) return false;
+  if (conf <= 0.43) return null;
+  if (!selectedTopicIds || selectedTopicIds.size === 0) return null;
+
+  const hasParts = q.parts && Array.isArray(q.parts.items) && q.parts.items.length >= 2;
+  if (!allowPractical && !hasParts && isPracticalQuestion(q)) return null;
 
   const primaryId = String(q.topic_id ?? "");
-  if (!primaryId || !selectedTopicIds.has(primaryId)) return false;
-
   const matched =
     Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.length > 0
       ? q.matched_topic_ids
       : [q.topic_id];
-  for (const tid of matched) {
-    if (!selectedTopicIds.has(String(tid ?? ""))) return false;
+
+  if (!hasParts) {
+    if (!primaryId || !selectedTopicIds.has(primaryId)) return null;
+    for (const tid of matched) {
+      if (!selectedTopicIds.has(String(tid ?? ""))) return null;
+    }
+    if (Array.isArray(q.all_part_topics) && q.all_part_topics.length > 0) {
+      for (const ptid of q.all_part_topics) {
+        const s = String(ptid ?? "");
+        if (!allowPractical && isPracticalTopicId(s)) return null;
+        if (!selectedTopicIds.has(s)) return null;
+      }
+    }
+    return q;
   }
-  return true;
+
+  // Question has segmented mixed-topic sub-parts -> surgical pruning!
+  const items = q.parts.items;
+  const partByLabel = new Map();
+  const kept = [];
+  const dropped = [];
+
+  for (const p of items) {
+    const lbl = String(p.label || "");
+    partByLabel.set(lbl, p);
+    const ptid = String(p.topic_id ?? "");
+    const pconf = p.conf !== undefined && p.conf !== null ? Number(p.conf) : 0.9;
+
+    const blockedPractical = !allowPractical && isPracticalTopicId(ptid);
+    const isDirectMatch = !blockedPractical && ptid && selectedTopicIds.has(ptid);
+    const isLowConfInherited =
+      !blockedPractical &&
+      pconf <= 0.45 &&
+      primaryId &&
+      selectedTopicIds.has(primaryId);
+
+    if (isDirectMatch || isLowConfInherited) {
+      kept.push(p);
+    } else {
+      dropped.push(p);
+    }
+  }
+
+  if (kept.length === 0) return null;
+
+  // Nothing dropped -> keep original question if all topics are allowed
+  if (dropped.length === 0) {
+    if (!allowPractical && isPracticalQuestion(q)) return null;
+    if (!primaryId || !selectedTopicIds.has(primaryId)) return null;
+    for (const tid of matched) {
+      if (!selectedTopicIds.has(String(tid ?? ""))) return null;
+    }
+    if (Array.isArray(q.all_part_topics) && q.all_part_topics.length > 0) {
+      for (const ptid of q.all_part_topics) {
+        if (!selectedTopicIds.has(String(ptid ?? ""))) return null;
+      }
+    }
+    return q;
+  }
+
+  // Transitive dependency safety check: if any kept part depends on a dropped part, exclude the entire question
+  const droppedLabels = new Set(dropped.map((p) => String(p.label || "")));
+  const memoSafe = new Map();
+  const dependsOnDropped = (lbl, visiting = new Set()) => {
+    if (droppedLabels.has(lbl)) return true;
+    if (memoSafe.has(lbl)) return memoSafe.get(lbl);
+    if (visiting.has(lbl)) return false;
+    visiting.add(lbl);
+    const part = partByLabel.get(lbl);
+    const deps = part && Array.isArray(part.depends_on) ? part.depends_on : [];
+    for (const depLbl of deps) {
+      if (dependsOnDropped(String(depLbl || ""), visiting)) {
+        memoSafe.set(lbl, true);
+        return true;
+      }
+    }
+    visiting.delete(lbl);
+    memoSafe.set(lbl, false);
+    return false;
+  };
+
+  for (const p of kept) {
+    if (dependsOnDropped(String(p.label || ""))) {
+      return null;
+    }
+  }
+
+  // Build pruned QP & MS slices
+  const stemSlices = Array.isArray(q.parts.stem_slices) ? q.parts.stem_slices : [];
+  const prunedQpSlices = stemSlices.slice();
+  const prunedMsSlices = [];
+  for (const p of kept) {
+    if (Array.isArray(p.qp_slices)) {
+      for (const sl of p.qp_slices) prunedQpSlices.push(sl);
+    }
+    if (Array.isArray(p.ms_slices)) {
+      for (const sl of p.ms_slices) prunedMsSlices.push(sl);
+    }
+  }
+  if (!prunedQpSlices.length || !prunedMsSlices.length) return null;
+
+  const newMarks = kept.reduce((acc, p) => acc + (parseInt(p.marks, 10) || 1), 0);
+  const keptTopicIds = Array.from(
+    new Set(
+      kept
+        .map((p) => String(p.topic_id ?? ""))
+        .filter((tid) => tid && selectedTopicIds.has(tid))
+    )
+  );
+  const newPrimaryTid = keptTopicIds[0] || primaryId;
+  const needsNumBadge = !prunedQpSlices[0].num_mask;
+
+  return {
+    ...q,
+    marks: newMarks,
+    topic_id: newPrimaryTid,
+    matched_topic_ids: keptTopicIds.length ? keptTopicIds : [newPrimaryTid],
+    all_part_topics: keptTopicIds.length ? keptTopicIds : [newPrimaryTid],
+    qp_slices: prunedQpSlices,
+    ms_slices: prunedMsSlices,
+    pruned: true,
+    needs_num_badge: needsNumBadge,
+    kept_part_labels: kept.map((p) => p.label),
+    dropped_part_labels: dropped.map((p) => p.label),
+  };
+}
+
+function isStrictlyInTopics(q, selectedTopicIds, allowPractical = false) {
+  return !!resolveQuestionForTopics(q, selectedTopicIds, allowPractical);
 }
 
 function classifyQuestionDifficulty(q) {
@@ -1264,57 +1389,81 @@ function detectSubjectPaperGroups(subj, bank, allowPractical = false) {
   };
 }
 
-function deterministicYearSpread(items) {
-  // Group by year descending, then round-robin so picked exams span 2020-2026 cleanly
-  const byYear = new Map();
-  for (const q of items) {
-    const yr = parseInt(q.year, 10) || 2024;
-    if (!byYear.has(yr)) byYear.set(yr, []);
-    byYear.get(yr).push(q);
-  }
-  const years = Array.from(byYear.keys()).sort((a, b) => b - a);
-  const spread = [];
-  let round = 0;
-  let remaining = true;
-  while (remaining) {
-    remaining = false;
-    for (const yr of years) {
-      const arr = byYear.get(yr);
-      if (round < arr.length) {
-        spread.push(arr[round]);
-        remaining = true;
-      }
-    }
-    round++;
-  }
-  return spread;
+function createExamDiversityTracker() {
+  return {
+    yearCounts: new Map(),
+    paperCounts: new Map(),
+    topicCounts: new Map(),
+  };
 }
 
-function pickExamQuestions(pool, count, difficulty) {
+function pickExamQuestions(pool, count, difficulty, tracker = null, useShuffle = false) {
   const n = Math.min(Math.max(0, parseInt(count, 10) || 0), pool.length);
   if (n <= 0) return [];
 
+  const div = tracker || createExamDiversityTracker();
   const buckets = { easy: [], medium: [], hard: [] };
   for (const q of pool) {
     const d = classifyQuestionDifficulty(q);
     buckets[d].push(q);
   }
-  const spreadBuckets = {
-    easy: deterministicYearSpread(buckets.easy),
-    medium: deterministicYearSpread(buckets.medium),
-    hard: deterministicYearSpread(buckets.hard),
-  };
+
+  // Assign deterministic or randomized tie-break scores once per call
+  const tieKey = new Map();
+  pool.forEach((q, i) => {
+    tieKey.set(q.id, useShuffle ? Math.random() : i / Math.max(1, pool.length));
+  });
 
   const picked = [];
   const usedIds = new Set();
 
+  const pickBestFrom = (arr) => {
+    let bestQ = null;
+    let bestYrCnt = Infinity;
+    let bestPaperCnt = Infinity;
+    let bestTopicCnt = Infinity;
+    let bestTie = Infinity;
+
+    for (const q of arr) {
+      if (usedIds.has(q.id)) continue;
+      const yr = parseInt(q.year, 10) || 2024;
+      const pid = String(q.paper_id || "");
+      const tid = String(q.topic_id || "");
+      const yrCnt = div.yearCounts.get(yr) || 0;
+      const paperCnt = div.paperCounts.get(pid) || 0;
+      const topicCnt = div.topicCounts.get(tid) || 0;
+      const tie = tieKey.get(q.id) ?? 0;
+
+      if (
+        yrCnt < bestYrCnt ||
+        (yrCnt === bestYrCnt && paperCnt < bestPaperCnt) ||
+        (yrCnt === bestYrCnt && paperCnt === bestPaperCnt && topicCnt < bestTopicCnt) ||
+        (yrCnt === bestYrCnt && paperCnt === bestPaperCnt && topicCnt === bestTopicCnt && tie < bestTie)
+      ) {
+        bestQ = q;
+        bestYrCnt = yrCnt;
+        bestPaperCnt = paperCnt;
+        bestTopicCnt = topicCnt;
+        bestTie = tie;
+      }
+    }
+    return bestQ;
+  };
+
   const takeFrom = (key, limit) => {
     let added = 0;
-    for (const q of spreadBuckets[key]) {
-      if (picked.length >= n || added >= limit) break;
-      if (usedIds.has(q.id)) continue;
-      picked.push(q);
-      usedIds.add(q.id);
+    const arr = buckets[key] || [];
+    while (picked.length < n && added < limit) {
+      const nextQ = pickBestFrom(arr);
+      if (!nextQ) break;
+      picked.push(nextQ);
+      usedIds.add(nextQ.id);
+      const yr = parseInt(nextQ.year, 10) || 2024;
+      const pid = String(nextQ.paper_id || "");
+      const tid = String(nextQ.topic_id || "");
+      div.yearCounts.set(yr, (div.yearCounts.get(yr) || 0) + 1);
+      div.paperCounts.set(pid, (div.paperCounts.get(pid) || 0) + 1);
+      div.topicCounts.set(tid, (div.topicCounts.get(tid) || 0) + 1);
       added++;
     }
   };
@@ -1356,7 +1505,12 @@ function getExamSubjectObj() {
 
 function getStrictEligiblePoolForExam() {
   const allowPractical = hasPracticalSelected(examState.selectedTopicIds);
-  return examState.bank.filter((q) => isStrictlyInTopics(q, examState.selectedTopicIds, allowPractical));
+  const out = [];
+  for (const q of examState.bank) {
+    const resolved = resolveQuestionForTopics(q, examState.selectedTopicIds, allowPractical);
+    if (resolved) out.push(resolved);
+  }
+  return out;
 }
 
 function renderExamSubjectDropdown(preserveCode = null) {
@@ -1609,8 +1763,9 @@ function refreshExamMetricsAndAvailability() {
   const reqMcq = hasMcqPapers ? Math.min(mcqPool.length, Math.max(0, parseInt(mcqInp.value, 10) || 0)) : 0;
   const reqStruct = hasStructPapers ? Math.min(structPool.length, Math.max(0, parseInt(structInp.value, 10) || 0)) : 0;
 
-  const previewMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty);
-  const previewStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty);
+  const previewTracker = createExamDiversityTracker();
+  const previewMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty, previewTracker, false);
+  const previewStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty, previewTracker, false);
   const combined = previewMcqs.concat(previewStructs);
 
   const totalQs = combined.length;
@@ -1694,8 +1849,9 @@ async function generateCustomExam() {
   const reqMcq = Math.max(0, parseInt(document.getElementById("examMcqCount").value, 10) || 0);
   const reqStruct = Math.max(0, parseInt(document.getElementById("examStructCount").value, 10) || 0);
 
-  const pickedMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty);
-  const pickedStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty);
+  const examTracker = createExamDiversityTracker();
+  const pickedMcqs = pickExamQuestions(mcqPool, reqMcq, examState.difficulty, examTracker, true);
+  const pickedStructs = pickExamQuestions(structPool, reqStruct, examState.difficulty, examTracker, true);
   // Always order MCQs first (Section A) then Structured/Theory (Section B)
   const selectedQuestions = pickedMcqs.concat(pickedStructs);
 
