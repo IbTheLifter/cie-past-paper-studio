@@ -569,6 +569,7 @@ const CIEPdfEngine = (() => {
     // -------------------- 1. COMPILE QUESTION PAPER PDF --------------------
     if (onProgress) onProgress("Embedding lossless vector questions...");
     const qpDoc = await PDFDocument.create();
+    qpDoc.setTitle(cleanLatin(config.title || "Cambridge Past Paper Compilation"));
     const qpFonts = {
       helv: await qpDoc.embedFont(StandardFonts.Helvetica),
       hebo: await qpDoc.embedFont(StandardFonts.HelveticaBold),
@@ -721,6 +722,7 @@ const CIEPdfEngine = (() => {
     // -------------------- 2. COMPILE OFFICIAL MARK SCHEME PDF --------------------
     if (onProgress) onProgress("Compiling official Mark Scheme PDF...");
     const msDoc = await PDFDocument.create();
+    msDoc.setTitle(cleanLatin((config.title || "Cambridge Past Paper Compilation") + " - Official Mark Scheme"));
     const msFonts = {
       helv: await msDoc.embedFont(StandardFonts.Helvetica),
       hebo: await msDoc.embedFont(StandardFonts.HelveticaBold),

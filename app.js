@@ -733,15 +733,6 @@ function openCropModal(q) {
   }
 }
 
-function triggerBrowserDownload(blobUrl, filename) {
-  const a = document.createElement("a");
-  a.href = blobUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
 // -------------------- CLIENT-SIDE LOCAL PDF UPLOAD --------------------
 async function importLocalPdfPairs(fileList, fallbackCode, fallbackYear) {
   const SESSION_NAMES = { m: "Feb/March", s: "May/June", w: "Oct/Nov" };
@@ -1053,7 +1044,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       renumber_questions: document.getElementById("cfgRenumber").checked,
       show_topic_tag: document.getElementById("cfgShowTopic").checked,
       show_source_on_qp: document.getElementById("cfgShowSource").checked,
-      auto_download: document.getElementById("cfgCopyDownloads").checked,
       title: titleVal,
       syllabus_code: subj ? subj.code : primaryQ.syllabus_code,
       subject_name: subj ? subj.name : primaryQ.subject_name,
@@ -1084,32 +1074,19 @@ document.addEventListener("DOMContentLoaded", async () => {
       const msUrl = URL.createObjectURL(msBlob);
       state.lastBlobUrls = [qpUrl, msUrl];
 
-      const safeSlug = `${config.syllabus_code}_${titleVal}`
-        .replace(/[^A-Za-z0-9]+/g, "_")
-        .replace(/^_|_$/g, "")
-        .slice(0, 64);
-      const qpFilename = `${safeSlug}_Question_Paper.pdf`;
-      const msFilename = `${safeSlug}_Mark_Scheme.pdf`;
-
       const linkQP = document.getElementById("linkDownloadQP");
       const linkMS = document.getElementById("linkDownloadMS");
+      linkQP.removeAttribute("download");
+      linkMS.removeAttribute("download");
       linkQP.href = qpUrl;
-      linkQP.download = qpFilename;
       linkMS.href = msUrl;
-      linkMS.download = msFilename;
 
       document.getElementById("exportSummaryText").textContent =
         `✓ Ready! ${res.questionCount} Qs (${res.totalMarks} marks) • QP: ${res.qpPages}p | MS: ${res.msPages}p`;
 
-      if (config.auto_download) {
-        triggerBrowserDownload(qpUrl, qpFilename);
-        setTimeout(() => triggerBrowserDownload(msUrl, msFilename), 350);
-        document.getElementById("exportDownloadsNote").textContent =
-          `Downloaded ${qpFilename} & ${msFilename} to your browser Downloads!`;
-      } else {
-        document.getElementById("exportDownloadsNote").textContent =
-          "Click the buttons above to open or save your compiled PDFs.";
-      }
+      window.open(qpUrl, "_blank", "noopener");
+      document.getElementById("exportDownloadsNote").textContent =
+        "PDFs open directly in a new browser tab without auto-downloading. Use the buttons above to open either PDF anytime.";
       document.getElementById("exportResult").classList.add("show");
 
       // Auto-clear cart so the next compilation produces a completely separate new PDF!
