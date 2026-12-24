@@ -136,7 +136,7 @@ const CIEPdfEngine = (() => {
 
   function makeSlicesCacheKey(filename, shard, slices, headerSlice) {
     const all = (headerSlice ? [headerSlice] : []).concat(slices || []);
-    return `${filename}@${shard || 1}::` + all.map((s) => `${s.page}:${s.x0},${s.y0},${s.x1},${s.y1}`).join("|");
+    return `${filename}@${shard || 1}::` + all.map((s) => `${s.page}:${s.x0},${s.y0},${s.x1},${s.y1}${s.white_masks ? "m" + s.white_masks.length : ""}`).join("|");
   }
 
   async function renderSlicesPreviewUrl(filename, shard, slices, headerSlice = null, scale = 2.0) {
@@ -158,7 +158,7 @@ const CIEPdfEngine = (() => {
       const ey = Math.min(pageCanvas.height, Math.ceil((sl.y1 + padY) * scale));
       const sw = Math.max(16, ex - sx);
       const sh = Math.max(12, ey - sy);
-      parts.push({ pageCanvas, sx, sy, sw, sh });
+      parts.push({ pageCanvas, sx, sy, sw, sh, sl, scale, padX, padY });
     }
 
     const sepH = parts.length > 1 ? 8 : 0;
@@ -175,6 +175,16 @@ const CIEPdfEngine = (() => {
     let currY = 0;
     parts.forEach((p, idx) => {
       ctx.drawImage(p.pageCanvas, p.sx, p.sy, p.sw, p.sh, 0, currY, p.sw, p.sh);
+      if (p.sl && Array.isArray(p.sl.white_masks) && p.sl.white_masks.length) {
+        ctx.fillStyle = "#ffffff";
+        for (const m of p.sl.white_masks) {
+          const mx = (m[0] * p.scale) - p.sx;
+          const my = currY + (m[1] * p.scale) - p.sy;
+          const mw = Math.max(1, (m[2] - m[0]) * p.scale);
+          const mh = Math.max(1, (m[3] - m[1]) * p.scale);
+          ctx.fillRect(mx, my, mw, mh);
+        }
+      }
       currY += p.sh;
       if (idx < parts.length - 1) {
         ctx.strokeStyle = "#e2e8f0";
@@ -901,6 +911,21 @@ const CIEPdfEngine = (() => {
           height: renderH,
         });
 
+        // White-mask any bottom DataMatrix barcode / corner L-bracket touching a recovered slice
+        if (Array.isArray(sl.white_masks) && sl.white_masks.length) {
+          const mScaleX = renderW / slW;
+          const mScaleY = renderH / slH;
+          for (const m of sl.white_masks) {
+            const mx0 = destX0 + Math.max(0, m[0] - sl.x0) * mScaleX;
+            const my0 = currY + Math.max(0, m[1] - sl.y0) * mScaleY;
+            const mx1 = destX0 + Math.min(slW, m[2] - sl.x0) * mScaleX;
+            const my1 = currY + Math.min(slH, m[3] - sl.y0) * mScaleY;
+            if (mx1 > mx0 && my1 > my0) {
+              drawTopRect(currPage, H, mx0 - 0.5, my0 - 0.5, mx1 + 0.5, my1 + 0.5, { color: colors.WHITE });
+            }
+          }
+        }
+
         // Vector Question Renumbering in isolated left gutter
         if (renumber && sl.num_mask) {
           const nm = sl.num_mask;
@@ -934,6 +959,22 @@ const CIEPdfEngine = (() => {
         }
 
         currY += renderH + (sIdx < slices.length - 1 ? 3.0 : 14.0);
+
+        // Fallback Cambridge Times-Roman [N] mark bracket when source PDF genuinely omits it
+        // (or clean [1] at bottom-right of MCQs on Student Question Papers)
+        const perSliceFallbackMarks = q.after_slice_mark_fallback && q.after_slice_mark_fallback[sIdx];
+        const needFullFallbackMarks =
+          sIdx === slices.length - 1 &&
+          (isMcq || q.has_visible_marks === false);
+        const fallbackMarksVal = perSliceFallbackMarks || (needFullFallbackMarks ? (parseInt(q.marks, 10) || 1) : 0);
+        if (fallbackMarksVal > 0 && qpFonts.tiro) {
+          const mStr = `[${fallbackMarksVal}]`;
+          const mSize = 10.5;
+          const mw = qpFonts.tiro.widthOfTextAtSize(mStr, mSize);
+          const mRightX = destX0 + destWidth - 15.0;
+          const mBaseY = Math.min(maxPageY - 2.0, currY - (sIdx < slices.length - 1 ? 2.5 : 13.0));
+          drawTopText(currPage, H, mStr, mRightX - mw, mBaseY, qpFonts.tiro, mSize, colors.BLACK);
+        }
 
         // Render authentic Cambridge dotted answer lines when source PDF omits them
         // (ONLY on Student QP, NEVER on MS, NEVER on MCQs)
