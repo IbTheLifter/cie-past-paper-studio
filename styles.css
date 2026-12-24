@@ -963,20 +963,24 @@ body {
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--bg-subtle);
-  max-height: 330px;
+  max-height: 400px;
   min-height: 180px;
   overflow-y: auto;
   padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: block;
 }
 
 .exam-topic-group {
   background: #ffffff;
   border: 1px solid var(--border-light);
   border-radius: 6px;
-  overflow: hidden;
+  margin-bottom: 6px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.exam-topic-group:last-child {
+  margin-bottom: 0;
 }
 
 .exam-topic-parent {
@@ -985,25 +989,27 @@ body {
   gap: 8px;
   padding: 7px 10px;
   background: #f8fafc;
+  border-radius: 6px 6px 0 0;
   font-size: 12px;
   font-weight: 700;
   color: var(--navy);
   cursor: pointer;
   user-select: none;
   border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
 }
 
 .exam-topic-parent input,
 .exam-topic-sub input {
   accent-color: var(--navy);
   flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .exam-topic-sublist {
   padding: 4px 8px 6px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: block;
+  overflow: visible;
 }
 
 .exam-topic-sub {
@@ -1011,12 +1017,19 @@ body {
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 6px;
+  padding: 5px 6px;
+  margin-bottom: 2px;
   border-radius: 4px;
   font-size: 11.6px;
+  line-height: 1.35;
   color: var(--text-main);
   cursor: pointer;
   user-select: none;
+  flex-shrink: 0;
+}
+
+.exam-topic-sub:last-child {
+  margin-bottom: 0;
 }
 
 .exam-topic-sub:hover {
