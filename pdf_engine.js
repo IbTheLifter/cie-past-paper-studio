@@ -365,17 +365,46 @@ const CIEPdfEngine = (() => {
     return `${mins} minutes`;
   }
 
-  function drawCieCoverPage(outDoc, fonts, colors, config, totalMarks, questionCount) {
+  function resolveCalcMode(questions, config) {
+    const qModes = new Set();
+    for (const q of questions || []) {
+      if (String(q.syllabus_code || "") === "0580" && (q.calc_mode === "calculator" || q.calc_mode === "non_calculator")) {
+        qModes.add(q.calc_mode);
+      }
+    }
+    if (qModes.size > 1) {
+      throw new Error(
+        "Cannot mix Calculator and Non-Calculator IGCSE Maths (0580) questions in the same PDF."
+      );
+    }
+    if (config && (config.calc_mode === "calculator" || config.calc_mode === "non_calculator")) {
+      if (qModes.size === 1 && !qModes.has(config.calc_mode)) {
+        throw new Error(
+          `Requested calc_mode (${config.calc_mode}) does not match questions (${Array.from(qModes)[0]}).`
+        );
+      }
+      return config.calc_mode;
+    }
+    return qModes.size === 1 ? Array.from(qModes)[0] : null;
+  }
+
+  function drawCieCoverPage(outDoc, fonts, colors, config, totalMarks, questionCount, calcMode) {
     const W = 595.28;
     const H = 841.89;
     const page = outDoc.addPage([W, H]);
     const { helv, hebo } = fonts;
-    const { BLACK, SLATE } = colors;
+    const { BLACK, SLATE, NAVY, LIGHT_BG } = colors;
 
     const levelLabel = config.level === "AS" ? "Cambridge International AS & A Level" : "Cambridge IGCSE";
     const subjectUpper = cleanLatin(config.subject_name || "EXAMINATION").toUpperCase();
     const syllabusCode = cleanLatin(config.syllabus_code || "0000");
-    const paperCodeLabel = cleanLatin(config.paper_code_label || `${syllabusCode}/TOPICAL`);
+    const defaultPaperCode =
+      calcMode === "non_calculator"
+        ? "0580/NON-CALC/2027"
+        : calcMode === "calculator"
+        ? "0580/CALC/2027"
+        : `${syllabusCode}/TOPICAL`;
+    const paperCodeLabel = cleanLatin(config.paper_code_label || defaultPaperCode);
     const title = fitText(config.title || "Topical Past Paper Examination (2027 Syllabus)", helv, 10.0, 355.0);
     const sessionLabel = fitText(config.session_label || "2027 Syllabus Series", hebo, 10.0, 120.0);
     const durationMins = config.duration_minutes || Math.max(15, Math.round((totalMarks * 1.25) / 5) * 5);
@@ -418,6 +447,40 @@ const CIEPdfEngine = (() => {
     drawTopText(page, H, "No additional materials are needed unless specified.", 56.7, 282, helv, 10, BLACK);
 
     let y = 324;
+    if (calcMode === "non_calculator" || calcMode === "calculator") {
+      const isNonCalc = calcMode === "non_calculator";
+      const bannerTxt = isNonCalc
+        ? "NON-CALCULATOR PAPER - You must not use a calculator."
+        : "CALCULATOR PAPER - You should use a scientific calculator.";
+      const bannerBg = isNonCalc ? { r: 0.996, g: 0.949, b: 0.949 } : { r: 0.941, g: 0.976, b: 1.0 };
+      const bannerBorder = isNonCalc ? { r: 0.725, g: 0.110, b: 0.110 } : { r: 0.012, g: 0.412, b: 0.631 };
+      const { rgb } = window.PDFLib;
+      drawTopRect(page, H, 56.7, 294, 538.6, 318, {
+        color: rgb(bannerBg.r, bannerBg.g, bannerBg.b),
+        borderColor: rgb(bannerBorder.r, bannerBorder.g, bannerBorder.b),
+        borderWidth: 1.1,
+      });
+      const bw = hebo.widthOfTextAtSize(bannerTxt, 10.2);
+      drawTopText(
+        page,
+        H,
+        bannerTxt,
+        297.6 - bw / 2,
+        309.5,
+        hebo,
+        10.2,
+        rgb(bannerBorder.r, bannerBorder.g, bannerBorder.b)
+      );
+      y = 338;
+    }
+
+    const calcBullet =
+      calcMode === "non_calculator"
+        ? "You must not use a calculator."
+        : calcMode === "calculator"
+        ? "You should use a scientific calculator."
+        : "You may use a calculator where appropriate.";
+
     drawTopText(page, H, "INSTRUCTIONS", 56.7, y, hebo, 10.5, BLACK);
     const instructions = [
       `Answer all questions (${questionCount} question${questionCount !== 1 ? "s" : ""} compiled from official 2020-2026 CIE papers).`,
@@ -425,7 +488,7 @@ const CIEPdfEngine = (() => {
       "Write your name, centre number and candidate number in the boxes at the top of the page.",
       "Write your answer to each question in the space provided.",
       "Do not use an erasable pen or correction fluid.",
-      "You may use a calculator where appropriate.",
+      calcBullet,
       "You must show all necessary working clearly and use appropriate units.",
     ];
     y += 18;
@@ -464,7 +527,7 @@ const CIEPdfEngine = (() => {
     drawTopText(page, H, notice, 297.6 - wn / 2, 763, helv, 9, SLATE);
   }
 
-  function drawTutorFirstPageHeader(page, H, fonts, colors, config, totalMarks, questionCount) {
+  function drawTutorFirstPageHeader(page, H, fonts, colors, config, totalMarks, questionCount, calcMode) {
     const { helv, hebo, tiro } = fonts;
     const { NAVY, SLATE, LIGHT_BG, BORDER, BLACK } = colors;
 
@@ -508,15 +571,34 @@ const CIEPdfEngine = (() => {
     drawTopText(page, H, midTxt, midX, 93.5, helv, 8.6, SLATE);
     drawTopText(page, H, scoreTxt, scoreX, 93.5, hebo, 9.2, NAVY);
 
+    if (calcMode === "non_calculator" || calcMode === "calculator") {
+      const { rgb } = window.PDFLib;
+      const isNonCalc = calcMode === "non_calculator";
+      const bannerTxt = isNonCalc
+        ? "NON-CALCULATOR (Calculator Not Allowed)"
+        : "CALCULATOR APPROVED (Scientific Calculator)";
+      const bg = isNonCalc ? rgb(0.996, 0.949, 0.949) : rgb(0.941, 0.976, 1.0);
+      const bd = isNonCalc ? rgb(0.725, 0.110, 0.110) : rgb(0.012, 0.412, 0.631);
+      drawTopRect(page, H, 42, 106, 553, 123, { color: bg, borderColor: bd, borderWidth: 0.8 });
+      const bw = hebo.widthOfTextAtSize(bannerTxt, 8.8);
+      drawTopText(page, H, bannerTxt, 297.5 - bw / 2, 117.5, hebo, 8.8, bd);
+      return 132.0;
+    }
+
     return 112.0;
   }
 
-  function finalizeQpHeadersFooters(outDoc, fonts, colors, config, hasCover) {
+  function finalizeQpHeadersFooters(outDoc, fonts, colors, config, hasCover, calcMode) {
     const H = 841.89;
     const { helv, hebo } = fonts;
     const { BLACK, SLATE, RULE_GRAY } = colors;
     const layoutMode = config.layout_mode || "official_cie";
-    const codeStr = cleanLatin(`${config.syllabus_code || ""}/TOPICAL/2027`);
+    const codeStr =
+      calcMode === "non_calculator"
+        ? "0580/NON-CALC/2027"
+        : calcMode === "calculator"
+        ? "0580/CALC/2027"
+        : cleanLatin(`${config.syllabus_code || ""}/TOPICAL/2027`);
     const pages = outDoc.getPages();
     const totalPages = pages.length;
 
@@ -558,6 +640,7 @@ const CIEPdfEngine = (() => {
   }
 
   async function compileQuestionPaperAndMarkScheme(questions, config, onProgress) {
+    const calcMode = resolveCalcMode(questions, config);
     const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
     const colors = {
       NAVY: rgb(0.059, 0.169, 0.282),
@@ -618,12 +701,12 @@ const CIEPdfEngine = (() => {
     const destWidth = 510.0;
 
     if (includeCover && layoutMode === "official_cie") {
-      drawCieCoverPage(qpDoc, qpFonts, colors, config, totalMarks, questions.length);
+      drawCieCoverPage(qpDoc, qpFonts, colors, config, totalMarks, questions.length, calcMode);
       currPage = qpDoc.addPage([W, H]);
       currY = topMarginY;
     } else if (layoutMode === "tutor_branded") {
       currPage = qpDoc.addPage([W, H]);
-      currY = drawTutorFirstPageHeader(currPage, H, qpFonts, colors, config, totalMarks, questions.length);
+      currY = drawTutorFirstPageHeader(currPage, H, qpFonts, colors, config, totalMarks, questions.length, calcMode);
     } else {
       currPage = qpDoc.addPage([W, H]);
       currY = topMarginY;
@@ -792,7 +875,7 @@ const CIEPdfEngine = (() => {
     if (qpDoc.getPageCount() > 1 && currY <= topMarginY + 2.0) {
       qpDoc.removePage(qpDoc.getPageCount() - 1);
     }
-    finalizeQpHeadersFooters(qpDoc, qpFonts, colors, config, includeCover && layoutMode === "official_cie");
+    finalizeQpHeadersFooters(qpDoc, qpFonts, colors, config, includeCover && layoutMode === "official_cie", calcMode);
     const qpBytes = await qpDoc.save();
 
     // -------------------- 2. COMPILE OFFICIAL MARK SCHEME PDF --------------------
@@ -817,7 +900,13 @@ const CIEPdfEngine = (() => {
     let msPage = msDoc.addPage([pw, ph]);
     const rawMsTitle = cleanLatin((config.title || "Topical Past Paper Pack") + " - OFFICIAL MARK SCHEME");
     const msTitleFitted = fitText(rawMsTitle, msFonts.hebo, 13.0, usableW);
-    const msSubRaw = `${config.level || "IGCSE"} ${config.subject_name || ""} (${config.syllabus_code || ""})  |  2027 Syllabus Verified  |  Questions: ${questions.length}  |  Total Marks: ${totalMarks}`;
+    const msCalcNotice =
+      calcMode === "non_calculator"
+        ? "  |  NON-CALCULATOR"
+        : calcMode === "calculator"
+        ? "  |  CALCULATOR APPROVED"
+        : "";
+    const msSubRaw = `${config.level || "IGCSE"} ${config.subject_name || ""} (${config.syllabus_code || ""})${msCalcNotice}  |  2027 Syllabus Verified  |  Questions: ${questions.length}  |  Total Marks: ${totalMarks}`;
     const msSubFitted = fitText(msSubRaw, msFonts.helv, 9.0, usableW);
 
     drawTopRect(msPage, ph, marginX, 24, pw - marginX, 27, { color: colors.EMERALD });

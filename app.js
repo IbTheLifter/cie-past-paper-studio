@@ -16,6 +16,7 @@ const state = {
   activeSyllabus: "0580",
   activeTopic: "ALL",
   activeTopicMode: "ALL", // "ALL" | "parent" | "subtopic" | "flat"
+  calcMode: "calculator", // "calculator" | "non_calculator" (strictly enforced for 0580)
   expandedParents: {},
   questions: [],          // filtered by year / series / variant / paperType / strict2027 / search
   renderedCount: 0,
@@ -113,6 +114,32 @@ function renderSubjectDropdowns(preserveSelection = true) {
     document.getElementById("syllabusCycleBadge").textContent = formatShortCycle(subj.syllabus_cycle);
   }
   renderVariantFilterDropdown();
+  syncCalcModeUI();
+}
+
+function get0580CartCalcMode() {
+  for (const q of state.cart) {
+    if (String(q.syllabus_code) === "0580" && (q.calc_mode === "calculator" || q.calc_mode === "non_calculator")) {
+      return q.calc_mode;
+    }
+  }
+  return null;
+}
+
+function formatCalcModeLabel(mode) {
+  return mode === "non_calculator" ? "Non-Calculator" : "Calculator Approved";
+}
+
+function syncCalcModeUI() {
+  const row = document.getElementById("calcModeRow");
+  if (!row) return;
+  const is0580 = state.activeSyllabus === "0580";
+  row.style.display = is0580 ? "flex" : "none";
+  if (is0580) {
+    document.querySelectorAll("#calcModeFilter .calc-mode-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.calc === state.calcMode);
+    });
+  }
 }
 
 function renderVariantFilterDropdown() {
@@ -189,6 +216,10 @@ async function loadQuestions() {
       }
     }
     if (paperType !== "ALL" && q.paper_type !== paperType) return false;
+    if (state.activeSyllabus === "0580") {
+      const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+      if (qMode !== state.calcMode) return false;
+    }
     if (strict2027 && q.is_2027_valid === false) return false;
     if (kw) {
       const hay = `${q.search_text || ""} ${q.topic_name || ""} ${q.parent_topic_name || ""} ${q.id || ""}`.toLowerCase();
@@ -382,6 +413,18 @@ function toggleCart(question) {
   if (idx >= 0) {
     state.cart.splice(idx, 1);
   } else {
+    if (String(question.syllabus_code) === "0580") {
+      const newMode = question.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+      const existingMode = get0580CartCalcMode();
+      if (existingMode && existingMode !== newMode) {
+        alert(
+          `Cannot mix Calculator and Non-Calculator IGCSE Maths (0580) questions in the same PDF.\n\n` +
+          `Your paper currently contains ${formatCalcModeLabel(existingMode)} questions. ` +
+          `Compile or clear the paper first before adding ${formatCalcModeLabel(newMode)} questions.`
+        );
+        return;
+      }
+    }
     state.cart.push(question);
   }
   syncCardSelectionsInPlace();
@@ -417,6 +460,13 @@ function buildQuestionCardElement(q, selected) {
     ? `<span class="badge badge-warn" title="${escapeHtml(q.deprecated_reason)}">⚠ Legacy Pre-2027 Topic</span>`
     : "";
 
+  const calcBadge =
+    String(q.syllabus_code) === "0580"
+      ? q.calc_mode === "non_calculator"
+        ? `<span class="badge badge-noncalc">🚫 Non-Calculator</span>`
+        : `<span class="badge badge-calc">🧮 Calculator</span>`
+      : "";
+
   const drawerId = `ms_drawer_${q.id}`;
   const topicBadgesHtml = q.parent_topic_name
     ? `<span class="badge badge-parent-topic">${escapeHtml(q.parent_topic_name)}</span><span class="badge badge-topic">${escapeHtml(q.topic_name)}</span>`
@@ -432,6 +482,7 @@ function buildQuestionCardElement(q, selected) {
       <div class="q-badges">
         <span class="badge badge-navy">${escapeHtml(q.syllabus_code)}/${escapeHtml(q.variant)} &bull; ${escapeHtml(q.session_name)} ${q.year} &bull; Q${q.question_number}</span>
         ${topicBadgesHtml}
+        ${calcBadge}
         <span class="badge badge-marks">${q.marks} mark${q.marks !== 1 ? "s" : ""}</span>
         ${msBadge}
         ${deprecatedBadge}
@@ -848,8 +899,30 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.getElementById("syllabusCycleBadge").textContent = formatShortCycle(subj.syllabus_cycle);
       document.getElementById("cfgTitle").value = `${subj.name} — Topical Past Paper Examination (2027 Syllabus)`;
     }
+    syncCalcModeUI();
     await loadQuestions();
   };
+
+  document.querySelectorAll("#calcModeFilter .calc-mode-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      const nextMode = btn.dataset.calc;
+      if (nextMode === state.calcMode) return;
+      const existingMode = get0580CartCalcMode();
+      if (existingMode && existingMode !== nextMode) {
+        const ok = confirm(
+          `Your current paper has ${formatCalcModeLabel(existingMode)} IGCSE Maths (0580) questions.\n\n` +
+          `An IGCSE Maths PDF must be either all Calculator or all Non-Calculator (no mixing).\n\n` +
+          `Click OK to clear the current paper and switch to ${formatCalcModeLabel(nextMode)}.`
+        );
+        if (!ok) return;
+        state.cart = [];
+        renderCart();
+      }
+      state.calcMode = nextMode;
+      syncCalcModeUI();
+      await loadQuestions();
+    };
+  });
 
   let searchTimer = null;
   document.getElementById("searchInput").oninput = () => {
@@ -865,9 +938,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btnSelectVisible").onclick = () => {
     const visible = getVisibleQuestions();
+    const existingMode = get0580CartCalcMode();
+    if (state.activeSyllabus === "0580" && existingMode && existingMode !== state.calcMode) {
+      alert(
+        `Cannot mix Calculator and Non-Calculator IGCSE Maths (0580) questions.\n\n` +
+        `Clear your current ${formatCalcModeLabel(existingMode)} paper before adding ${formatCalcModeLabel(state.calcMode)} questions.`
+      );
+      return;
+    }
     let added = 0;
     for (const q of visible) {
       if (!isInCart(q.id)) {
+        if (String(q.syllabus_code) === "0580") {
+          const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+          const curMode = existingMode || state.calcMode;
+          if (qMode !== curMode) continue;
+        }
         state.cart.push(q);
         added++;
         if (added >= 60) break;
@@ -880,10 +966,23 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnAutoPick40").onclick = () => {
     const visible = getVisibleQuestions();
     if (!visible.length) return;
+    const existingMode = get0580CartCalcMode();
+    if (state.activeSyllabus === "0580" && existingMode && existingMode !== state.calcMode) {
+      alert(
+        `Cannot mix Calculator and Non-Calculator IGCSE Maths (0580) questions.\n\n` +
+        `Clear your current ${formatCalcModeLabel(existingMode)} paper before auto-picking ${formatCalcModeLabel(state.calcMode)} questions.`
+      );
+      return;
+    }
     let runningMarks = state.cart.reduce((a, q) => a + (q.marks || 1), 0);
     const target = runningMarks + 40;
     for (const q of visible) {
       if (isInCart(q.id)) continue;
+      if (String(q.syllabus_code) === "0580") {
+        const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+        const curMode = existingMode || state.calcMode;
+        if (qMode !== curMode) continue;
+      }
       state.cart.push(q);
       runningMarks += q.marks || 1;
       if (runningMarks >= target) break;
@@ -1036,6 +1135,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       alert("Add at least 1 question to your paper first!");
       return;
     }
+    const modes0580 = new Set(
+      state.cart
+        .filter((q) => String(q.syllabus_code) === "0580")
+        .map((q) => (q.calc_mode === "non_calculator" ? "non_calculator" : "calculator"))
+    );
+    if (modes0580.size > 1) {
+      alert("Cannot compile mixed Calculator and Non-Calculator IGCSE Maths (0580) questions in the same PDF. Please remove conflicting questions or clear the paper.");
+      return;
+    }
+    const compiledCalcMode = modes0580.size === 1 ? Array.from(modes0580)[0] : null;
     const btn = document.getElementById("btnCompile");
     btn.disabled = true;
     btn.textContent = "⏳ Compiling Vector Question Paper & Mark Scheme...";
@@ -1055,6 +1164,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       syllabus_code: subj ? subj.code : primaryQ.syllabus_code,
       subject_name: subj ? subj.name : primaryQ.subject_name,
       level: subj ? subj.level : primaryQ.level,
+      calc_mode: compiledCalcMode,
       session_label: document.getElementById("cfgSessionLabel").value.trim() || "2027 Syllabus Series",
       duration_minutes: Number.isFinite(durVal) && durVal > 0 ? durVal : null,
       tutor_brand: document.getElementById("cfgTutorBrand").value.trim(),
@@ -1129,6 +1239,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 const examState = {
   level: "IGCSE",
   syllabusCode: "0580",
+  calcMode: "calculator", // "calculator" | "non_calculator" for 0580
   selectedTopicIds: new Set(),
   layoutMode: "official_cie",
   difficulty: "balanced",
@@ -1307,18 +1418,9 @@ function isStrictlyInTopics(q, selectedTopicIds, allowPractical = false) {
 }
 
 function classifyQuestionDifficulty(q) {
-  const code = String(q.syllabus_code || "");
-  const pNum = String(q.paper_number || String(q.variant || "")[0] || "");
   const qNum = parseInt(q.question_number, 10) || 1;
   const marks = parseInt(q.marks, 10) || 1;
   const isMcq = q.paper_type === "mcq" || !!q.mcq_answer;
-
-  // IGCSE Core papers (0580/0625/0610/0620/0654/0607 Papers 1 & 3)
-  const isCoreSubject = ["0580", "0625", "0610", "0620", "0654", "0607"].includes(code);
-  if (isCoreSubject && (pNum === "1" || pNum === "3")) {
-    if (marks >= 8 || qNum >= 18) return "medium";
-    return "easy";
-  }
 
   // Extended / AS MCQ papers
   if (isMcq) {
@@ -1327,9 +1429,9 @@ function classifyQuestionDifficulty(q) {
     return "hard";
   }
 
-  // Extended / AS Structured papers
+  // Extended / AS Structured papers (all tiered IGCSE subjects are Extended-only)
   if (marks <= 3 || qNum <= 2) return "easy";
-  if (marks >= 8 || (qNum >= 8 && marks >= 6)) return "hard";
+  if (marks >= 7 || (qNum >= 8 && marks >= 5)) return "hard";
   return "medium";
 }
 
@@ -1505,12 +1607,29 @@ function getExamSubjectObj() {
 
 function getStrictEligiblePoolForExam() {
   const allowPractical = hasPracticalSelected(examState.selectedTopicIds);
+  const is0580 = examState.syllabusCode === "0580";
   const out = [];
   for (const q of examState.bank) {
+    if (is0580) {
+      const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+      if (qMode !== examState.calcMode) continue;
+    }
     const resolved = resolveQuestionForTopics(q, examState.selectedTopicIds, allowPractical);
     if (resolved) out.push(resolved);
   }
   return out;
+}
+
+function syncExamCalcModeUI() {
+  const row = document.getElementById("examCalcModeRow");
+  if (!row) return;
+  const is0580 = examState.syllabusCode === "0580";
+  row.style.display = is0580 ? "flex" : "none";
+  if (is0580) {
+    document.querySelectorAll("#examCalcModeToggle .calc-mode-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.calc === examState.calcMode);
+    });
+  }
 }
 
 function renderExamSubjectDropdown(preserveCode = null) {
@@ -1559,8 +1678,13 @@ function renderExamTopicsChecklist() {
 
   // Per-topic exclusive question counts (single-topic verified questions) for quick visual guidance
   const perTopicCount = {};
+  const is0580 = examState.syllabusCode === "0580";
   for (const q of examState.bank) {
     if (q.is_2027_valid === false || q.has_mark_scheme !== true) continue;
+    if (is0580) {
+      const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
+      if (qMode !== examState.calcMode) continue;
+    }
     const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
     if (conf <= 0.43) continue;
     const tid = String(q.topic_id ?? "");
@@ -1799,6 +1923,7 @@ async function loadExamSubjectBank(code, resetTopics = true) {
   if (subj) {
     document.getElementById("examTitle").value = `${subj.name} — Custom Practice Examination`;
   }
+  syncExamCalcModeUI();
 
   if (resetTopics) {
     examState.selectedTopicIds.clear();
@@ -1819,11 +1944,15 @@ async function loadExamSubjectBank(code, resetTopics = true) {
 async function openMakeExamModal() {
   examState.level = state.activeLevel;
   examState.syllabusCode = state.activeSyllabus;
+  if (state.activeSyllabus === "0580") {
+    examState.calcMode = state.calcMode;
+  }
 
   document.querySelectorAll("#examLevelToggle .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.level === examState.level);
   });
   renderExamSubjectDropdown(state.activeSyllabus);
+  syncExamCalcModeUI();
   openModal("modalMakeExam");
   await loadExamSubjectBank(examState.syllabusCode, true);
 }
@@ -1878,6 +2007,7 @@ async function generateCustomExam() {
     syllabus_code: subj ? subj.code : examState.syllabusCode,
     subject_name: subj ? subj.name : examState.syllabusCode,
     level: subj ? subj.level : examState.level,
+    calc_mode: (subj ? subj.code : examState.syllabusCode) === "0580" ? examState.calcMode : null,
     session_label: "2027 Syllabus Series",
     duration_minutes: durationMins,
     tutor_brand: document.getElementById("cfgTutorBrand")?.value.trim() || "Cambridge IGCSE & AS Academic Mentorship",
@@ -1986,6 +2116,15 @@ function initMakeExamModal() {
       document.querySelectorAll("#examLayoutToggle .layout-opt").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       examState.layoutMode = btn.dataset.layout;
+    };
+  });
+
+  document.querySelectorAll("#examCalcModeToggle .calc-mode-btn").forEach((btn) => {
+    btn.onclick = () => {
+      examState.calcMode = btn.dataset.calc;
+      syncExamCalcModeUI();
+      renderExamTopicsChecklist();
+      refreshExamMetricsAndAvailability();
     };
   });
 

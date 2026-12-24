@@ -105,6 +105,14 @@
           <option value="mcq">Multiple Choice (MCQ) Only</option>
         </select>
 
+        <div id="calcModeRow" class="calc-mode-box" style="display:none;">
+          <label class="calc-mode-label">CALCULATOR MODE (0580 MATHS &bull; NO MIXING)</label>
+          <div class="calc-mode-toggle" id="calcModeFilter">
+            <button type="button" class="calc-mode-btn active" data-calc="calculator">🧮 Calculator Approved</button>
+            <button type="button" class="calc-mode-btn" data-calc="non_calculator">🚫 Non-Calculator</button>
+          </div>
+        </div>
+
         <label class="check-row">
           <input type="checkbox" id="chkStrict2027" checked />
           <span><strong>Strict 2027 Syllabus Filter</strong> (hide removed legacy topics)</span>
@@ -291,6 +299,14 @@
 
           <!-- Right Column: Difficulty, Counts, Duration, Layout -->
           <div class="exam-col">
+            <div class="form-group" id="examCalcModeRow" style="display:none;">
+              <label>Calculator Policy (0580 Maths &mdash; No Mixing)</label>
+              <div class="calc-mode-toggle" id="examCalcModeToggle">
+                <button type="button" class="calc-mode-btn active" data-calc="calculator">🧮 Calculator Approved</button>
+                <button type="button" class="calc-mode-btn" data-calc="non_calculator">🚫 Non-Calculator</button>
+              </div>
+            </div>
+
             <div class="form-group">
               <label>Difficulty Mix</label>
               <select id="examDifficultySelect" class="input">

@@ -298,6 +298,74 @@ body {
   background: var(--bg-subtle);
 }
 
+/* Calculator Mode Segmented Toggle & Badges (0580 Maths) */
+.calc-mode-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 6px;
+}
+
+.calc-mode-label {
+  font-size: 10px;
+  font-weight: 800;
+  color: #0369a1;
+  letter-spacing: 0.35px;
+}
+
+.calc-mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: #e2e8f0;
+  padding: 3px;
+  border-radius: 6px;
+}
+
+.calc-mode-btn {
+  border: none;
+  background: transparent;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: 0.14s;
+  white-space: nowrap;
+}
+
+.calc-mode-btn:hover {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.calc-mode-btn.active[data-calc="calculator"] {
+  background: #0f2b48;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+}
+
+.calc-mode-btn.active[data-calc="non_calculator"] {
+  background: #b91c1c;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(185, 28, 28, 0.25);
+}
+
+.badge-calc {
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #7dd3fc;
+}
+
+.badge-noncalc {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
 .topic-item.active {
   background: #e0f2fe;
   border-color: #7dd3fc;
