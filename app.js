@@ -411,9 +411,7 @@ function buildQuestionCardElement(q, selected) {
   card.className = `q-card ${selected ? "selected" : ""}`;
   card.dataset.qid = q.id;
 
-  const msBadge = q.mcq_answer
-    ? `<span class="badge badge-ms">✓ Official Key: ${escapeHtml(q.mcq_answer)}</span>`
-    : `<span class="badge badge-ms">✓ Official Mark Scheme Paired</span>`;
+  const msBadge = `<span class="badge badge-ms">✓ Official Mark Scheme Paired</span>`;
 
   const deprecatedBadge = !q.is_2027_valid
     ? `<span class="badge badge-warn" title="${escapeHtml(q.deprecated_reason)}">⚠ Legacy Pre-2027 Topic</span>`

@@ -150,10 +150,13 @@ const CIEPdfEngine = (() => {
     const parts = [];
     for (const sl of allSlices) {
       const pageCanvas = await getRenderedPageCanvas(filename, shard, sl.page, scale);
-      const sx = Math.max(0, Math.floor(sl.x0 * scale));
-      const sy = Math.max(0, Math.floor(sl.y0 * scale));
-      const sw = Math.max(16, Math.min(pageCanvas.width - sx, Math.ceil((sl.x1 - sl.x0) * scale)));
-      const sh = Math.max(12, Math.min(pageCanvas.height - sy, Math.ceil((sl.y1 - sl.y0) * scale)));
+      const pad = 1.0;
+      const sx = Math.max(0, Math.floor((sl.x0 - pad) * scale));
+      const sy = Math.max(0, Math.floor((sl.y0 - pad) * scale));
+      const ex = Math.min(pageCanvas.width, Math.ceil((sl.x1 + pad) * scale));
+      const ey = Math.min(pageCanvas.height, Math.ceil((sl.y1 + pad) * scale));
+      const sw = Math.max(16, ex - sx);
+      const sh = Math.max(12, ey - sy);
       parts.push({ pageCanvas, sx, sy, sw, sh });
     }
 
@@ -331,11 +334,17 @@ const CIEPdfEngine = (() => {
    */
   async function embedVectorSlice(outDoc, srcPage, sl) {
     const mb = srcPage.getMediaBox();
+    const srcW = mb.width;
     const srcH = mb.height;
-    const left = mb.x + sl.x0;
-    const right = mb.x + sl.x1;
-    const bottom = mb.y + (srcH - sl.y1);
-    const top = mb.y + (srcH - sl.y0);
+    const pad = 0.5;
+    const cx0 = Math.max(0, Math.min(srcW, sl.x0 - pad));
+    const cx1 = Math.max(cx0 + 1, Math.min(srcW, sl.x1 + pad));
+    const cy0 = Math.max(0, Math.min(srcH, sl.y0 - pad));
+    const cy1 = Math.max(cy0 + 1, Math.min(srcH, sl.y1 + pad));
+    const left = mb.x + cx0;
+    const right = mb.x + cx1;
+    const bottom = mb.y + (srcH - cy1);
+    const top = mb.y + (srcH - cy0);
     const clipBox = { left, bottom, right, top };
     const matrix = [1, 0, 0, 1, -left, -bottom];
     return await outDoc.embedPage(srcPage, clipBox, matrix);
