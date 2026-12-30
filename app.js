@@ -67,6 +67,49 @@ function formatQuestionPaperLabel(q) {
   return `${q.syllabus_code || ""}/${q.variant || ""} ${sPrefix} ${yrShort} Q${q.question_number || ""}`.trim();
 }
 
+function getSubjectByCode(code) {
+  if (!code) return null;
+  const sCode = String(code);
+  return state.subjects.find((s) => String(s.code) === sCode) || null;
+}
+
+function getSubjectParentTopics(subj) {
+  if (!subj) return [];
+  const hasGroups =
+    subj.has_subtopics && Array.isArray(subj.topic_groups) && subj.topic_groups.length > 0;
+  if (hasGroups) {
+    return subj.topic_groups
+      .filter((g) => g && g.id !== undefined && g.id !== null)
+      .map((g) => ({
+        id: String(g.id),
+        name: String(g.name || g.id).trim(),
+      }));
+  }
+  const seen = new Map();
+  for (const t of subj.topics || []) {
+    if (!t) continue;
+    const pid = String(t.parent_id !== undefined && t.parent_id !== null ? t.parent_id : t.id ?? "").trim();
+    const pname = String(t.parent_name || t.name || pid).trim();
+    if (pid && !seen.has(pid)) {
+      seen.set(pid, pname);
+    }
+  }
+  return Array.from(seen.entries()).map(([id, name]) => ({ id, name }));
+}
+
+function getTopicLabelById(subj, topicId) {
+  const tid = String(topicId ?? "").trim();
+  if (!tid) return "";
+  const parents = getSubjectParentTopics(subj);
+  const found = parents.find((p) => p.id === tid);
+  if (found) return found.name;
+  if (subj && Array.isArray(subj.topics)) {
+    const t = subj.topics.find((item) => String(item.id) === tid);
+    if (t) return String(t.parent_name || t.name || tid);
+  }
+  return tid;
+}
+
 function getTopicOverrideEntry(qid) {
   const entry = state.topicOverrides[qid];
   return entry && typeof entry === "object" ? entry : null;
@@ -77,8 +120,11 @@ function isQuestionExcludedByOverride(q, topicIdsSet, parentIdsSet = null) {
   const ov = getTopicOverrideEntry(q.id);
   if (!ov) return false;
   if (ov.excludeGlobally) return true;
-  if (ov.reassignedTopic && topicIdsSet && topicIdsSet.size > 0 && !topicIdsSet.has(String(ov.reassignedTopic))) {
-    return true;
+  if (ov.reassignedTopic) {
+    const rt = String(ov.reassignedTopic);
+    if (!topicIdsSet || topicIdsSet.size === 0) return false;
+    const matchesReassigned = topicIdsSet.has(rt) || (parentIdsSet && parentIdsSet.has(rt));
+    return !matchesReassigned;
   }
   const ex = Array.isArray(ov.excludeFromTopics) ? ov.excludeFromTopics.map(String) : [];
   if (!ex.length) return false;
@@ -96,6 +142,8 @@ function excludeQuestionFromTopics(q, topicsToExclude, note = "") {
     excludeFromTopics: [],
     excludeGlobally: false,
     reassignedTopic: null,
+    reassignedTopicLabel: "",
+    originalTopic: String(q.parent_topic_name || q.topic_name || q.topic_id || ""),
     note: "",
     subject: String(q.syllabus_code || ""),
     paperLabel: formatQuestionPaperLabel(q),
@@ -111,9 +159,70 @@ function excludeQuestionFromTopics(q, topicsToExclude, note = "") {
   existing.subject = String(q.syllabus_code || existing.subject || "");
   existing.paperLabel = formatQuestionPaperLabel(q) || existing.paperLabel;
   existing.assignedTopic = String(q.topic_name || q.topic_id || existing.assignedTopic || "");
+  if (!existing.originalTopic) {
+    existing.originalTopic = String(q.parent_topic_name || q.topic_name || q.topic_id || "");
+  }
   if (note) existing.note = String(note);
   existing.timestamp = Date.now();
   state.topicOverrides[q.id] = existing;
+  saveTopicOverrides();
+}
+
+function reassignQuestionToTopic(q, targetTopicId, targetTopicLabel = "", fallbackExcludeTopics = []) {
+  if (!q || !q.id) return;
+  const rt = String(targetTopicId ?? "").trim();
+  if (!rt) return;
+  const subj = getSubjectByCode(q.syllabus_code);
+  const label = String(targetTopicLabel || getTopicLabelById(subj, rt) || rt).trim();
+  const existing = getTopicOverrideEntry(q.id) || {
+    excludeFromTopics: [],
+    excludeGlobally: false,
+    reassignedTopic: null,
+    reassignedTopicLabel: "",
+    originalTopic: String(q.parent_topic_name || q.topic_name || q.topic_id || ""),
+    note: "",
+    subject: String(q.syllabus_code || ""),
+    paperLabel: formatQuestionPaperLabel(q),
+    assignedTopic: String(q.topic_name || q.topic_id || ""),
+    timestamp: Date.now(),
+  };
+  const exSet = new Set((existing.excludeFromTopics || []).map(String));
+  for (const t of fallbackExcludeTopics || []) {
+    const ts = String(t ?? "").trim();
+    if (ts && ts !== rt) exSet.add(ts);
+  }
+  exSet.delete(rt);
+  existing.excludeFromTopics = Array.from(exSet).sort();
+  existing.excludeGlobally = false;
+  existing.reassignedTopic = rt;
+  existing.reassignedTopicLabel = label;
+  existing.subject = String(q.syllabus_code || existing.subject || "");
+  existing.paperLabel = formatQuestionPaperLabel(q) || existing.paperLabel;
+  existing.assignedTopic = String(q.topic_name || q.topic_id || existing.assignedTopic || "");
+  if (!existing.originalTopic) {
+    existing.originalTopic = String(q.parent_topic_name || q.topic_name || q.topic_id || "");
+  }
+  existing.timestamp = Date.now();
+  state.topicOverrides[q.id] = existing;
+  saveTopicOverrides();
+}
+
+function clearQuestionReassignment(qid, fallbackExcludeTopics = []) {
+  const existing = getTopicOverrideEntry(qid);
+  if (!existing) return;
+  existing.reassignedTopic = null;
+  existing.reassignedTopicLabel = "";
+  const exSet = new Set((existing.excludeFromTopics || []).map(String));
+  for (const t of fallbackExcludeTopics || []) {
+    const ts = String(t ?? "").trim();
+    if (ts) exSet.add(ts);
+  }
+  existing.excludeFromTopics = Array.from(exSet).sort();
+  if (!existing.excludeFromTopics.length && !existing.excludeGlobally) {
+    delete state.topicOverrides[qid];
+  } else {
+    existing.timestamp = Date.now();
+  }
   saveTopicOverrides();
 }
 
@@ -180,26 +289,75 @@ function renderFlagsModalList() {
   for (const [qid, ov] of entries) {
     const row = document.createElement("div");
     row.className = "flag-item-row";
-    const topicsStr = ov.excludeGlobally
+    const subj = getSubjectByCode(ov.subject);
+    const parentTopics = getSubjectParentTopics(subj);
+    const targetLabel = ov.reassignedTopic
+      ? String(ov.reassignedTopicLabel || getTopicLabelById(subj, ov.reassignedTopic) || ov.reassignedTopic)
+      : "";
+    const statusText = ov.reassignedTopic
+      ? `Moved → ${targetLabel}`
+      : ov.excludeGlobally
       ? "All topics (global exclude)"
       : (ov.excludeFromTopics || []).length
-      ? `Excluded from topic(s): ${ov.excludeFromTopics.join(", ")}`
-      : ov.reassignedTopic
-      ? `Reassigned to topic: ${ov.reassignedTopic}`
+      ? `Excluded from Topics ${(ov.excludeFromTopics || []).join(", ")}`
       : "Flagged";
+    const origStr = ov.originalTopic || ov.assignedTopic || "";
     const dateStr = ov.timestamp ? new Date(ov.timestamp).toLocaleDateString() : "";
+
+    const optsHtml = [
+      `<option value="" ${!ov.reassignedTopic ? "selected" : ""}>Exclude only (no move)</option>`,
+      ...parentTopics.map(
+        (t) =>
+          `<option value="${escapeHtml(t.id)}" ${String(ov.reassignedTopic || "") === t.id ? "selected" : ""}>${escapeHtml(t.name)}</option>`
+      ),
+    ].join("");
+
     row.innerHTML = `
       <div class="flag-item-info">
         <div class="flag-item-title">${escapeHtml(ov.paperLabel || qid)} <span style="font-weight:500;color:#64748b;font-size:11px;">(${escapeHtml(qid)})</span></div>
-        <div class="flag-item-sub">${escapeHtml(topicsStr)}${ov.assignedTopic ? ` • Tagged: ${escapeHtml(ov.assignedTopic)}` : ""}${dateStr ? ` • ${escapeHtml(dateStr)}` : ""}</div>
+        <div class="flag-item-sub">
+          <span class="exam-audit-status-badge ${ov.reassignedTopic ? "moved" : "excluded"}">${escapeHtml(statusText)}</span>
+          ${origStr ? ` • Original: ${escapeHtml(origStr)}` : ""}${dateStr ? ` • ${escapeHtml(dateStr)}` : ""}
+        </div>
       </div>
-      <button type="button" class="btn btn-outline btn-sm" data-unflag="${escapeHtml(qid)}">✕ Unflag</button>
+      <div class="flag-item-controls">
+        ${parentTopics.length ? `<select class="flag-item-select" data-reassign-sel="${escapeHtml(qid)}" title="Change target topic">${optsHtml}</select>` : ""}
+        <button type="button" class="btn btn-outline btn-sm" data-unflag="${escapeHtml(qid)}">✕ Undo</button>
+      </div>
     `;
+    const sel = row.querySelector("[data-reassign-sel]");
+    if (sel) {
+      sel.onchange = () => {
+        const val = sel.value;
+        if (!val) {
+          clearQuestionReassignment(qid, ov.excludeFromTopics || []);
+        } else {
+          const picked = parentTopics.find((t) => t.id === val);
+          ov.reassignedTopic = val;
+          ov.reassignedTopicLabel = picked ? picked.name : val;
+          ov.excludeGlobally = false;
+          ov.excludeFromTopics = (ov.excludeFromTopics || []).filter((t) => String(t) !== val);
+          ov.timestamp = Date.now();
+          state.topicOverrides[qid] = ov;
+          saveTopicOverrides();
+        }
+        renderFlagsModalList();
+        renderTopicsSidebar();
+        renderQuestionFeed();
+        if (document.getElementById("modalMakeExam")?.classList.contains("open")) {
+          renderExamTopicsChecklist();
+          refreshExamMetricsAndAvailability();
+          renderExamAuditChecklist();
+        }
+      };
+    }
     row.querySelector("[data-unflag]").onclick = () => {
       unflagQuestion(qid);
       renderFlagsModalList();
+      renderTopicsSidebar();
       renderQuestionFeed();
       if (document.getElementById("modalMakeExam")?.classList.contains("open")) {
+        renderExamTopicsChecklist();
         refreshExamMetricsAndAvailability();
         renderExamAuditChecklist();
       }
@@ -417,10 +575,23 @@ function renderTopicsSidebar() {
 
   const subCounts = {};
   const parentCounts = {};
+  let totalVisibleCount = 0;
   for (const q of state.questions) {
+    const ov = getTopicOverrideEntry(q.id);
+    if (ov?.excludeGlobally) continue;
+    totalVisibleCount++;
+    if (ov?.reassignedTopic) {
+      const rt = String(ov.reassignedTopic);
+      parentCounts[rt] = (parentCounts[rt] || 0) + 1;
+      subCounts[rt] = (subCounts[rt] || 0) + 1;
+      continue;
+    }
+    const exSet = ov && Array.isArray(ov.excludeFromTopics) ? new Set(ov.excludeFromTopics.map(String)) : null;
     const tids = Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.length ? q.matched_topic_ids : [q.topic_id];
     for (const tid of tids) {
-      subCounts[tid] = (subCounts[tid] || 0) + 1;
+      const ts = String(tid ?? "");
+      if (exSet && exSet.has(ts)) continue;
+      subCounts[ts] = (subCounts[ts] || 0) + 1;
     }
     const pids =
       Array.isArray(q.matched_parent_ids) && q.matched_parent_ids.length
@@ -429,7 +600,9 @@ function renderTopicsSidebar() {
         ? [q.parent_topic_id]
         : [];
     for (const pid of pids) {
-      parentCounts[pid] = (parentCounts[pid] || 0) + 1;
+      const ps = String(pid ?? "");
+      if (exSet && exSet.has(ps)) continue;
+      parentCounts[ps] = (parentCounts[ps] || 0) + 1;
     }
   }
 
@@ -437,7 +610,7 @@ function renderTopicsSidebar() {
   allBtn.type = "button";
   allBtn.className = `topic-item ${state.activeTopic === "ALL" ? "active" : ""}`;
   allBtn.style.marginBottom = "6px";
-  allBtn.innerHTML = `<span>All 2027 Syllabus Topics</span><span class="topic-count">${state.questions.length}</span>`;
+  allBtn.innerHTML = `<span>All 2027 Syllabus Topics</span><span class="topic-count">${totalVisibleCount}</span>`;
   allBtn.onclick = () => {
     state.activeTopic = "ALL";
     state.activeTopicMode = "ALL";
@@ -563,20 +736,32 @@ function getActiveNormalTopicIdSet() {
 
 function getVisibleQuestionsRaw() {
   if (state.activeTopic === "ALL") return state.questions;
+  const activeIds = getActiveNormalTopicIdSet();
+  const activeParents = getSelectedParentTopicIds(activeIds, getActiveSubjectObj());
   if (state.activeTopicMode === "parent") {
     const subj = getActiveSubjectObj();
     const grp = subj?.topic_groups?.find((g) => g.id === state.activeTopic);
     const subIds = new Set((grp?.subtopics || []).map((st) => st.id));
     return state.questions.filter((q) => {
+      const ov = getTopicOverrideEntry(q.id);
+      if (ov?.reassignedTopic) {
+        const rt = String(ov.reassignedTopic);
+        return rt === String(state.activeTopic) || subIds.has(rt) || activeIds.has(rt) || activeParents.has(rt);
+      }
       if (q.parent_topic_id === state.activeTopic) return true;
       if (Array.isArray(q.matched_parent_ids) && q.matched_parent_ids.includes(state.activeTopic)) return true;
       if (subIds.has(q.topic_id)) return true;
       return Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.some((id) => subIds.has(id));
     });
   }
-  return state.questions.filter(
-    (q) => q.topic_id === state.activeTopic || (Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.includes(state.activeTopic))
-  );
+  return state.questions.filter((q) => {
+    const ov = getTopicOverrideEntry(q.id);
+    if (ov?.reassignedTopic) {
+      const rt = String(ov.reassignedTopic);
+      return rt === String(state.activeTopic) || activeParents.has(rt);
+    }
+    return q.topic_id === state.activeTopic || (Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.includes(state.activeTopic));
+  });
 }
 
 function getVisibleQuestions() {
@@ -679,31 +864,57 @@ function buildQuestionCardElement(q, selected) {
       ? `style="aspect-ratio:${q.preview_width}/${q.preview_height};width:100%;max-width:${Math.min(920, Math.round(q.preview_width * 0.72))}px;"`
       : "";
 
+  const ov = getTopicOverrideEntry(q.id);
+  const isMoved = !!(ov && ov.reassignedTopic);
+  const movedLabel = isMoved
+    ? String(ov.reassignedTopicLabel || getTopicLabelById(getActiveSubjectObj(), ov.reassignedTopic) || ov.reassignedTopic)
+    : "";
+  const movedBadgeHtml = isMoved
+    ? `<span class="badge badge-moved" title="Manually moved from ${escapeHtml(ov.originalTopic || ov.assignedTopic || "")}">Moved → ${escapeHtml(movedLabel)}</span>`
+    : "";
+
   const flagTopicIds =
     state.activeTopic !== "ALL"
       ? Array.from(getActiveNormalTopicIdSet())
       : [String(q.topic_id || q.parent_topic_id || "")].filter(Boolean);
   const flagParentIds = getSelectedParentTopicIds(new Set(flagTopicIds), getActiveSubjectObj());
-  const isFlaggedHere = isQuestionExcludedByOverride(q, new Set(flagTopicIds), flagParentIds);
+  const isFlaggedHere = isMoved || isQuestionExcludedByOverride(q, new Set(flagTopicIds), flagParentIds);
+  const subjParents = getSubjectParentTopics(getSubjectByCode(q.syllabus_code) || getActiveSubjectObj());
+  const pickerOptsHtml = [
+    `<option value="">Move to correct topic...</option>`,
+    ...subjParents.map(
+      (t) =>
+        `<option value="${escapeHtml(t.id)}" ${isMoved && String(ov.reassignedTopic) === t.id ? "selected" : ""}>${escapeHtml(t.name)}</option>`
+    ),
+  ].join("");
 
   card.innerHTML = `
     <div class="q-card-header">
       <div class="q-badges">
         <span class="badge badge-navy">${escapeHtml(q.syllabus_code)}/${escapeHtml(q.variant)} &bull; ${escapeHtml(q.session_name)} ${q.year} &bull; Q${q.question_number}</span>
         ${topicBadgesHtml}
+        ${movedBadgeHtml}
         ${calcBadge}
         <span class="badge badge-marks">${q.marks} mark${q.marks !== 1 ? "s" : ""}</span>
         ${msBadge}
         ${deprecatedBadge}
       </div>
       <div class="q-actions">
-        <button type="button" class="btn btn-outline btn-sm btn-flag-toggle ${isFlaggedHere ? "flagged" : ""}" data-flag-qid="${escapeHtml(q.id)}" title="${isFlaggedHere ? "Click to undo off-topic exclusion" : "Exclude this question from this topic in future exams"}">${isFlaggedHere ? "⚑ Flagged (Undo)" : "⚑ Wrong Topic"}</button>
+        <button type="button" class="btn btn-outline btn-sm btn-flag-toggle ${isFlaggedHere ? "flagged" : ""}" data-flag-qid="${escapeHtml(q.id)}" title="${isMoved ? "Change topic or undo move" : isFlaggedHere ? "Click to manage or undo off-topic exclusion" : "Move this question to another topic or exclude it"}">${isMoved ? "⚑ Moved" : isFlaggedHere ? "⚑ Flagged" : "⚑ Wrong Topic"}</button>
         <button type="button" class="btn btn-outline btn-sm" data-ms-toggle="${drawerId}">👁 Mark Scheme</button>
         <button type="button" class="btn btn-outline btn-sm" data-crop-qid="${escapeHtml(q.id)}">✂ Crop / Topic</button>
         <button type="button" class="btn ${selected ? "btn-emerald" : "btn-primary"} btn-sm" data-cart-qid="${escapeHtml(q.id)}">
           ${selected ? "✓ Added to Paper" : "+ Add to Paper"}
         </button>
       </div>
+    </div>
+    <div class="card-flag-picker" data-flag-picker="${escapeHtml(q.id)}">
+      <span class="card-flag-picker-label">⚑ Reassign:</span>
+      <select class="card-flag-select" data-flag-select="${escapeHtml(q.id)}">${pickerOptsHtml}</select>
+      <button type="button" class="btn btn-emerald btn-sm" data-flag-move="${escapeHtml(q.id)}">Move</button>
+      <button type="button" class="btn btn-amber btn-sm" data-flag-exclude="${escapeHtml(q.id)}">Just Exclude</button>
+      ${ov ? `<button type="button" class="btn btn-outline btn-sm" data-flag-undo="${escapeHtml(q.id)}">Undo</button>` : ""}
+      <button type="button" class="btn btn-outline btn-sm" data-flag-cancel="${escapeHtml(q.id)}">Cancel</button>
     </div>
     <div class="q-preview-wrap">
       <img class="q-preview-img preview-loading" data-qp-img="1" src="${TRANSPARENT_PX}" ${aspectStyle} alt="Question ${q.question_number}" />
@@ -739,30 +950,59 @@ function buildQuestionCardElement(q, selected) {
   };
 
   const flagBtn = card.querySelector("[data-flag-qid]");
-  if (flagBtn) {
+  const picker = card.querySelector(`[data-flag-picker="${q.id}"]`);
+  if (flagBtn && picker) {
     flagBtn.onclick = () => {
-      const targetTopics =
-        state.activeTopic !== "ALL"
-          ? Array.from(getActiveNormalTopicIdSet())
-          : [String(q.topic_id || q.parent_topic_id || "")].filter(Boolean);
-      const targetParents = getSelectedParentTopicIds(new Set(targetTopics), getActiveSubjectObj());
-      const currentlyFlagged = isQuestionExcludedByOverride(q, new Set(targetTopics), targetParents);
-      if (currentlyFlagged) {
-        unexcludeQuestionFromTopics(q.id, targetTopics.concat(Array.from(targetParents)));
-        flagBtn.classList.remove("flagged");
-        flagBtn.textContent = "⚑ Wrong Topic";
-        flagBtn.title = "Exclude this question from this topic in future exams";
-      } else {
-        excludeQuestionFromTopics(q, targetTopics);
-        flagBtn.classList.add("flagged");
-        flagBtn.textContent = "⚑ Flagged (Undo)";
-        flagBtn.title = "Click to undo off-topic exclusion";
-        if (state.activeTopic !== "ALL") {
-          // Gently keep button visible briefly? Actually instant feedback + clean hide on re-filter
-          card.style.opacity = "0.55";
-        }
-      }
+      picker.classList.toggle("open");
     };
+    const sel = picker.querySelector(`[data-flag-select="${q.id}"]`);
+    const moveBtn = picker.querySelector(`[data-flag-move="${q.id}"]`);
+    const exclBtn = picker.querySelector(`[data-flag-exclude="${q.id}"]`);
+    const undoBtn = picker.querySelector(`[data-flag-undo="${q.id}"]`);
+    const cancelBtn = picker.querySelector(`[data-flag-cancel="${q.id}"]`);
+
+    const applyAndRefresh = () => {
+      picker.classList.remove("open");
+      renderTopicsSidebar();
+      renderQuestionFeed();
+    };
+
+    if (moveBtn && sel) {
+      moveBtn.onclick = () => {
+        const val = sel.value;
+        if (!val) {
+          sel.focus();
+          return;
+        }
+        const picked = subjParents.find((t) => t.id === val);
+        const excludeHint =
+          state.activeTopic !== "ALL"
+            ? Array.from(getActiveNormalTopicIdSet()).filter((t) => t !== val)
+            : [];
+        reassignQuestionToTopic(q, val, picked ? picked.name : val, excludeHint);
+        applyAndRefresh();
+      };
+    }
+    if (exclBtn) {
+      exclBtn.onclick = () => {
+        const targetTopics =
+          state.activeTopic !== "ALL"
+            ? Array.from(getActiveNormalTopicIdSet())
+            : [String(q.topic_id || q.parent_topic_id || "")].filter(Boolean);
+        clearQuestionReassignment(q.id, targetTopics);
+        excludeQuestionFromTopics(q, targetTopics);
+        applyAndRefresh();
+      };
+    }
+    if (undoBtn) {
+      undoBtn.onclick = () => {
+        unflagQuestion(q.id);
+        applyAndRefresh();
+      };
+    }
+    if (cancelBtn) {
+      cancelBtn.onclick = () => picker.classList.remove("open");
+    }
   }
   card.querySelector("[data-crop-qid]").onclick = () => openCropModal(q);
   card.querySelector("[data-cart-qid]").onclick = () => toggleCart(q);
@@ -1286,10 +1526,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       const compact = Object.entries(state.topicOverrides || {}).map(([id, ov]) => ({
         id,
         subject: ov.subject || "",
-        paper: ov.paperLabel || "",
+        paperLabel: ov.paperLabel || "",
+        originalTopic: ov.originalTopic || ov.assignedTopic || "",
+        reassignedTopic: ov.reassignedTopic || null,
+        reassignedTopicLabel: ov.reassignedTopicLabel || null,
         excludeFromTopics: ov.excludeFromTopics || [],
-        assignedTopic: ov.assignedTopic || "",
-        excludeGlobally: !!ov.excludeGlobally,
       }));
       const txt = JSON.stringify(compact, null, 2);
       try {
@@ -1633,10 +1874,23 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, s
   if (!q) return null;
   if (q.is_2027_valid === false) return null;
   if (q.has_mark_scheme !== true) return null;
-  const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
-  if (conf <= 0.43) return null;
   if (!selectedTopicIds || selectedTopicIds.size === 0) return null;
   const parentSet = selectedParentIds || getSelectedParentTopicIds(selectedTopicIds);
+  const ov = getTopicOverrideEntry(q.id);
+  if (ov && ov.excludeGlobally) return null;
+
+  // User manually reassigned this question to an exact topic -> effective topic & touched_topics = [ov.reassignedTopic]
+  if (ov && ov.reassignedTopic) {
+    const rt = String(ov.reassignedTopic);
+    if (!allowPractical && isPracticalTopicId(rt)) return null;
+    if (selectedTopicIds.has(rt) || (parentSet && parentSet.has(rt))) {
+      return q;
+    }
+    return null;
+  }
+
+  const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
+  if (conf <= 0.43) return null;
   if (isQuestionExcludedByOverride(q, selectedTopicIds, parentSet)) return null;
 
   const hasParts = q.parts && Array.isArray(q.parts.items) && q.parts.items.length >= 2;
@@ -2064,6 +2318,7 @@ function renderExamTopicsChecklist() {
 
   // Per-topic exclusive question counts (single-topic verified questions) for quick visual guidance
   const perTopicCount = {};
+  const perParentMovedCount = {};
   const is0580 = examState.syllabusCode === "0580";
   for (const q of examState.bank) {
     if (q.is_2027_valid === false || q.has_mark_scheme !== true) continue;
@@ -2071,11 +2326,24 @@ function renderExamTopicsChecklist() {
       const qMode = q.calc_mode === "non_calculator" ? "non_calculator" : "calculator";
       if (qMode !== examState.calcMode) continue;
     }
+    const ov = getTopicOverrideEntry(q.id);
+    if (ov?.excludeGlobally) continue;
+    if (ov?.reassignedTopic) {
+      const rt = String(ov.reassignedTopic);
+      perTopicCount[rt] = (perTopicCount[rt] || 0) + 1;
+      perParentMovedCount[rt] = (perParentMovedCount[rt] || 0) + 1;
+      continue;
+    }
     const conf = q.topic_confidence !== undefined && q.topic_confidence !== null ? Number(q.topic_confidence) : 0.9;
     if (conf <= 0.43) continue;
     // Count only single-parent pure questions for accurate zero-leak guidance in Make Exam checklist
     if (Array.isArray(q.touched_topics) && q.touched_topics.length > 1) continue;
     const tid = String(q.topic_id ?? "");
+    const pid = String(q.parent_topic_id ?? "");
+    if (ov && Array.isArray(ov.excludeFromTopics)) {
+      const exSet = new Set(ov.excludeFromTopics.map(String));
+      if (exSet.has(tid) || (pid && exSet.has(pid))) continue;
+    }
     perTopicCount[tid] = (perTopicCount[tid] || 0) + 1;
   }
 
@@ -2511,46 +2779,121 @@ function renderExamAuditChecklist() {
   box.style.display = "block";
   listEl.innerHTML = "";
 
+  const examSubj = getExamSubjectObj();
+  const parentTopics = getSubjectParentTopics(examSubj);
   const selectedTopics = Array.from(examState.selectedTopicIds || []);
-  const selectedParents = getSelectedParentTopicIds(examState.selectedTopicIds, getExamSubjectObj());
+  const selectedParents = getSelectedParentTopicIds(examState.selectedTopicIds, examSubj);
   const excludeTopicsForThisRun = Array.from(new Set(selectedTopics));
+
+  const updateRunFlagCounter = () => {
+    const nowFlagged = qs.filter((item) => {
+      const iov = getTopicOverrideEntry(item.id);
+      return !!(iov && (iov.reassignedTopic || isQuestionExcludedByOverride(item, examState.selectedTopicIds, selectedParents)));
+    }).length;
+    if (countSpan) countSpan.textContent = String(nowFlagged);
+    if (actionsEl) actionsEl.style.display = nowFlagged > 0 ? "block" : "none";
+  };
 
   let flaggedInRun = 0;
   const frag = document.createDocumentFragment();
   qs.forEach((q, idx) => {
-    const isFlagged = isQuestionExcludedByOverride(q, examState.selectedTopicIds, selectedParents);
+    const ov = getTopicOverrideEntry(q.id);
+    const isMoved = !!(ov && ov.reassignedTopic);
+    const isFlagged = isMoved || isQuestionExcludedByOverride(q, examState.selectedTopicIds, selectedParents);
     if (isFlagged) flaggedInRun++;
 
+    const movedLabel = isMoved
+      ? String(ov.reassignedTopicLabel || getTopicLabelById(examSubj, ov.reassignedTopic) || ov.reassignedTopic)
+      : "";
+
     const row = document.createElement("div");
-    row.className = `exam-audit-row ${isFlagged ? "is-flagged" : ""}`;
+    row.className = `exam-audit-row ${isMoved ? "is-moved" : isFlagged ? "is-flagged" : ""}`;
     const pLabel = formatQuestionPaperLabel(q);
     const tLabel = q.topic_name || q.topic_id || "";
+    const optsHtml = [
+      `<option value="" ${!isMoved ? "selected" : ""}>Exclude from selected topics only (no move)</option>`,
+      ...parentTopics.map(
+        (t) =>
+          `<option value="${escapeHtml(t.id)}" ${isMoved && String(ov.reassignedTopic) === t.id ? "selected" : ""}>${escapeHtml(t.name)}</option>`
+      ),
+    ].join("");
+
     row.innerHTML = `
-      <div class="exam-audit-meta">
-        <span class="exam-audit-title">Q${idx + 1} &bull; ${escapeHtml(pLabel)}</span>
-        <span class="exam-audit-topic">${escapeHtml(tLabel)} [${q.marks || 1}m]</span>
+      <div class="exam-audit-row-top">
+        <div class="exam-audit-meta">
+          <span class="exam-audit-title">Q${idx + 1} &bull; ${escapeHtml(pLabel)}</span>
+          <span class="exam-audit-topic">${escapeHtml(tLabel)} [${q.marks || 1}m]</span>
+          <span class="exam-audit-status-badge ${isMoved ? "moved" : "excluded"}" data-audit-status style="display:${isFlagged ? "inline-block" : "none"};">${
+            isMoved ? `→ Moved to ${escapeHtml(movedLabel)}` : "Excluded from selected topics"
+          }</span>
+        </div>
+        <label class="exam-audit-check">
+          <input type="checkbox" ${isFlagged ? "checked" : ""} />
+          <span>Off-topic</span>
+        </label>
       </div>
-      <label class="exam-audit-check">
-        <input type="checkbox" ${isFlagged ? "checked" : ""} />
-        <span>Off-topic</span>
-      </label>
+      <div class="exam-audit-move-row" data-audit-move-row style="display:${isFlagged ? "flex" : "none"};">
+        <select class="exam-audit-select" data-audit-select>${optsHtml}</select>
+      </div>
     `;
-    const chk = row.querySelector("input");
+
+    const chk = row.querySelector("input[type='checkbox']");
+    const moveRow = row.querySelector("[data-audit-move-row]");
+    const sel = row.querySelector("[data-audit-select]");
+    const statusBadge = row.querySelector("[data-audit-status]");
+
+    const syncRowBadge = () => {
+      const curOv = getTopicOverrideEntry(q.id);
+      if (curOv && curOv.reassignedTopic) {
+        const lbl = String(curOv.reassignedTopicLabel || getTopicLabelById(examSubj, curOv.reassignedTopic) || curOv.reassignedTopic);
+        row.classList.remove("is-flagged");
+        row.classList.add("is-moved");
+        statusBadge.className = "exam-audit-status-badge moved";
+        statusBadge.textContent = `→ Moved to ${lbl}`;
+        statusBadge.style.display = "inline-block";
+      } else if (curOv) {
+        row.classList.remove("is-moved");
+        row.classList.add("is-flagged");
+        statusBadge.className = "exam-audit-status-badge excluded";
+        statusBadge.textContent = "Excluded from selected topics";
+        statusBadge.style.display = "inline-block";
+      } else {
+        row.classList.remove("is-flagged", "is-moved");
+        statusBadge.style.display = "none";
+      }
+    };
+
     chk.onchange = () => {
       if (chk.checked) {
         excludeQuestionFromTopics(q, excludeTopicsForThisRun);
-        row.classList.add("is-flagged");
+        moveRow.style.display = "flex";
+        sel.value = "";
       } else {
-        unexcludeQuestionFromTopics(q.id, excludeTopicsForThisRun.concat(Array.from(selectedParents)));
-        row.classList.remove("is-flagged");
+        unflagQuestion(q.id);
+        moveRow.style.display = "none";
+        sel.value = "";
       }
+      syncRowBadge();
+      renderExamTopicsChecklist();
       refreshExamMetricsAndAvailability();
-      const nowFlagged = qs.filter((item) =>
-        isQuestionExcludedByOverride(item, examState.selectedTopicIds, selectedParents)
-      ).length;
-      if (countSpan) countSpan.textContent = String(nowFlagged);
-      if (actionsEl) actionsEl.style.display = nowFlagged > 0 ? "block" : "none";
+      updateRunFlagCounter();
     };
+
+    sel.onchange = () => {
+      const val = sel.value;
+      if (!val) {
+        clearQuestionReassignment(q.id, excludeTopicsForThisRun);
+        excludeQuestionFromTopics(q, excludeTopicsForThisRun);
+      } else {
+        const picked = parentTopics.find((t) => t.id === val);
+        reassignQuestionToTopic(q, val, picked ? picked.name : val, excludeTopicsForThisRun);
+      }
+      syncRowBadge();
+      renderExamTopicsChecklist();
+      refreshExamMetricsAndAvailability();
+      updateRunFlagCounter();
+    };
+
     frag.appendChild(row);
   });
 
