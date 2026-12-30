@@ -37,6 +37,7 @@
     </div>
 
     <div class="topbar-actions">
+      <button class="btn btn-amber btn-sm" id="btnOpenFlagsModal" style="display:none;" title="Manage excluded / off-topic flagged questions">⚑ Flags (<span id="flagsCountBadge">0</span>)</button>
       <button class="btn btn-sky" id="btnOpenMakeExam">📝 Make Exam</button>
     </div>
   </header>
@@ -378,6 +379,17 @@
               </div>
               <a id="examLinkFormulaSheet" href="#" target="_blank" rel="noopener" class="btn btn-amber btn-sm" style="display:none;width:100%;">📐 Open Formula Sheet</a>
               <div style="font-size:10.5px;color:#047857;">Opens directly in a new browser tab &mdash; nothing is auto-downloaded to your device.</div>
+
+              <div class="exam-audit-box" id="examAuditBox" style="display:none;">
+                <div class="exam-audit-header">
+                  <span><strong>⚑ Review &amp; Flag Off-Topic Questions</strong> <em style="font-weight:400;color:#64748b;">(saved locally — excluded next time)</em></span>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnToggleExamAudit" style="padding:2px 7px;font-size:10.5px;">Hide</button>
+                </div>
+                <div class="exam-audit-list" id="examAuditList"></div>
+                <div class="exam-audit-actions" id="examAuditActions" style="display:none;">
+                  <button type="button" class="btn btn-amber btn-sm" id="btnRegenerateWithoutFlagged" style="width:100%;">🔄 Regenerate Exam Without Flagged Qs (<span id="examFlaggedInRunCount">0</span>)</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -490,6 +502,30 @@
       <div class="modal-footer">
         <button class="btn btn-outline" onclick="closeModal('modalCustomSyllabus')">Cancel</button>
         <button class="btn btn-primary" id="btnSaveCustomSyllabus">Add Syllabus</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Manage / Export Flagged Off-Topic Questions -->
+  <div class="modal-backdrop" id="modalFlags">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>⚑ Flagged Off-Topic Questions (<span id="flagsModalCount">0</span>)</h3>
+        <button class="btn btn-ghost-light btn-sm" onclick="closeModal('modalFlags')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12.5px;color:#475569;">
+          Questions you ticked as off-topic are saved in your browser (<code>cie_topic_overrides_v1</code>) and automatically excluded from those topics in both <strong>Make Exam</strong> and <strong>Normal Mode</strong>.
+        </p>
+        <div id="flagsListContainer" class="flags-list-container"></div>
+        <div class="status-toast" id="flagsToast"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button type="button" class="btn btn-outline" id="btnClearAllFlags" style="color:#b91c1c;border-color:#fca5a5;">🗑 Clear All Flags</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-sky" id="btnCopyFlaggedList">📋 Copy Flagged List</button>
+          <button type="button" class="btn btn-outline" onclick="closeModal('modalFlags')">Close</button>
+        </div>
       </div>
     </div>
   </div>

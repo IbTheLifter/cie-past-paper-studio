@@ -12,6 +12,7 @@ const state = {
   countsBySubject: {},
   subjectBankCache: {}, // syllabusCode -> full array of questions for that subject
   localOverrides: {},   // qid -> overridden fields saved in localStorage
+  topicOverrides: {},   // qid -> { excludeFromTopics: [...], excludeGlobally, reassignedTopic, note, subject, paperLabel, assignedTopic, timestamp }
   activeLevel: "IGCSE",
   activeSyllabus: "0580",
   activeTopic: "ALL",
@@ -35,6 +36,180 @@ try {
   const savedOverrides = localStorage.getItem("cie_studio_overrides_v1");
   if (savedOverrides) state.localOverrides = JSON.parse(savedOverrides) || {};
 } catch (_) {}
+
+const TOPIC_OVERRIDES_KEY = "cie_topic_overrides_v1";
+
+function loadTopicOverrides() {
+  try {
+    const raw = localStorage.getItem(TOPIC_OVERRIDES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        state.topicOverrides = parsed;
+      }
+    }
+  } catch (_) {}
+}
+
+function saveTopicOverrides() {
+  try {
+    localStorage.setItem(TOPIC_OVERRIDES_KEY, JSON.stringify(state.topicOverrides));
+  } catch (_) {}
+  updateFlagsBadgeUI();
+}
+
+function formatQuestionPaperLabel(q) {
+  if (!q) return "";
+  const sessMap = { m: "F/M", s: "M/J", w: "O/N" };
+  const sc = String(q.session_code || "").toLowerCase();
+  const sPrefix = sessMap[sc[0]] || (q.session_name ? q.session_name.slice(0, 3) : "");
+  const yrShort = String(q.year || "").slice(-2);
+  return `${q.syllabus_code || ""}/${q.variant || ""} ${sPrefix} ${yrShort} Q${q.question_number || ""}`.trim();
+}
+
+function getTopicOverrideEntry(qid) {
+  const entry = state.topicOverrides[qid];
+  return entry && typeof entry === "object" ? entry : null;
+}
+
+function isQuestionExcludedByOverride(q, topicIdsSet, parentIdsSet = null) {
+  if (!q) return false;
+  const ov = getTopicOverrideEntry(q.id);
+  if (!ov) return false;
+  if (ov.excludeGlobally) return true;
+  if (ov.reassignedTopic && topicIdsSet && topicIdsSet.size > 0 && !topicIdsSet.has(String(ov.reassignedTopic))) {
+    return true;
+  }
+  const ex = Array.isArray(ov.excludeFromTopics) ? ov.excludeFromTopics.map(String) : [];
+  if (!ex.length) return false;
+  if (!topicIdsSet || topicIdsSet.size === 0) return false;
+  for (const t of ex) {
+    if (topicIdsSet.has(t)) return true;
+    if (parentIdsSet && parentIdsSet.has(t)) return true;
+  }
+  return false;
+}
+
+function excludeQuestionFromTopics(q, topicsToExclude, note = "") {
+  if (!q || !q.id) return;
+  const existing = getTopicOverrideEntry(q.id) || {
+    excludeFromTopics: [],
+    excludeGlobally: false,
+    reassignedTopic: null,
+    note: "",
+    subject: String(q.syllabus_code || ""),
+    paperLabel: formatQuestionPaperLabel(q),
+    assignedTopic: String(q.topic_name || q.topic_id || ""),
+    timestamp: Date.now(),
+  };
+  const set = new Set((existing.excludeFromTopics || []).map(String));
+  for (const t of topicsToExclude || []) {
+    const ts = String(t ?? "").trim();
+    if (ts) set.add(ts);
+  }
+  existing.excludeFromTopics = Array.from(set).sort();
+  existing.subject = String(q.syllabus_code || existing.subject || "");
+  existing.paperLabel = formatQuestionPaperLabel(q) || existing.paperLabel;
+  existing.assignedTopic = String(q.topic_name || q.topic_id || existing.assignedTopic || "");
+  if (note) existing.note = String(note);
+  existing.timestamp = Date.now();
+  state.topicOverrides[q.id] = existing;
+  saveTopicOverrides();
+}
+
+function unexcludeQuestionFromTopics(qid, topicsToRemove = null) {
+  const existing = getTopicOverrideEntry(qid);
+  if (!existing) return;
+  if (!topicsToRemove || !topicsToRemove.length) {
+    delete state.topicOverrides[qid];
+  } else {
+    const rmSet = new Set(topicsToRemove.map(String));
+    const next = (existing.excludeFromTopics || []).filter((t) => !rmSet.has(String(t)));
+    if (!next.length && !existing.excludeGlobally && !existing.reassignedTopic) {
+      delete state.topicOverrides[qid];
+    } else {
+      existing.excludeFromTopics = next;
+      existing.timestamp = Date.now();
+    }
+  }
+  saveTopicOverrides();
+}
+
+function unflagQuestion(qid) {
+  if (state.topicOverrides[qid]) {
+    delete state.topicOverrides[qid];
+    saveTopicOverrides();
+  }
+}
+
+function clearAllTopicOverrides() {
+  state.topicOverrides = {};
+  saveTopicOverrides();
+}
+
+function getFlaggedCount() {
+  return Object.keys(state.topicOverrides || {}).length;
+}
+
+function updateFlagsBadgeUI() {
+  const count = getFlaggedCount();
+  const btn = document.getElementById("btnOpenFlagsModal");
+  const badge = document.getElementById("flagsCountBadge");
+  const modalCount = document.getElementById("flagsModalCount");
+  if (badge) badge.textContent = String(count);
+  if (modalCount) modalCount.textContent = String(count);
+  if (btn) btn.style.display = count > 0 ? "inline-flex" : "none";
+}
+
+function renderFlagsModalList() {
+  const box = document.getElementById("flagsListContainer");
+  const toast = document.getElementById("flagsToast");
+  if (toast) toast.classList.remove("show");
+  if (!box) return;
+
+  const entries = Object.entries(state.topicOverrides || {}).sort(
+    (a, b) => (b[1]?.timestamp || 0) - (a[1]?.timestamp || 0)
+  );
+  if (!entries.length) {
+    box.innerHTML = `<div style="font-size:12px;color:#64748b;text-align:center;padding:24px;">No questions are currently flagged as off-topic.</div>`;
+    return;
+  }
+
+  box.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const [qid, ov] of entries) {
+    const row = document.createElement("div");
+    row.className = "flag-item-row";
+    const topicsStr = ov.excludeGlobally
+      ? "All topics (global exclude)"
+      : (ov.excludeFromTopics || []).length
+      ? `Excluded from topic(s): ${ov.excludeFromTopics.join(", ")}`
+      : ov.reassignedTopic
+      ? `Reassigned to topic: ${ov.reassignedTopic}`
+      : "Flagged";
+    const dateStr = ov.timestamp ? new Date(ov.timestamp).toLocaleDateString() : "";
+    row.innerHTML = `
+      <div class="flag-item-info">
+        <div class="flag-item-title">${escapeHtml(ov.paperLabel || qid)} <span style="font-weight:500;color:#64748b;font-size:11px;">(${escapeHtml(qid)})</span></div>
+        <div class="flag-item-sub">${escapeHtml(topicsStr)}${ov.assignedTopic ? ` • Tagged: ${escapeHtml(ov.assignedTopic)}` : ""}${dateStr ? ` • ${escapeHtml(dateStr)}` : ""}</div>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" data-unflag="${escapeHtml(qid)}">✕ Unflag</button>
+    `;
+    row.querySelector("[data-unflag]").onclick = () => {
+      unflagQuestion(qid);
+      renderFlagsModalList();
+      renderQuestionFeed();
+      if (document.getElementById("modalMakeExam")?.classList.contains("open")) {
+        refreshExamMetricsAndAvailability();
+        renderExamAuditChecklist();
+      }
+    };
+    frag.appendChild(row);
+  }
+  box.appendChild(frag);
+}
+
+loadTopicOverrides();
 
 function openModal(id) {
   document.getElementById(id).classList.add("open");
@@ -372,7 +547,21 @@ function renderTopicsSidebar() {
   }
 }
 
-function getVisibleQuestions() {
+function getActiveNormalTopicIdSet() {
+  const ids = new Set();
+  if (state.activeTopic === "ALL") return ids;
+  ids.add(String(state.activeTopic));
+  if (state.activeTopicMode === "parent") {
+    const subj = getActiveSubjectObj();
+    const grp = subj?.topic_groups?.find((g) => g.id === state.activeTopic);
+    for (const st of grp?.subtopics || []) {
+      ids.add(String(st.id));
+    }
+  }
+  return ids;
+}
+
+function getVisibleQuestionsRaw() {
   if (state.activeTopic === "ALL") return state.questions;
   if (state.activeTopicMode === "parent") {
     const subj = getActiveSubjectObj();
@@ -388,6 +577,19 @@ function getVisibleQuestions() {
   return state.questions.filter(
     (q) => q.topic_id === state.activeTopic || (Array.isArray(q.matched_topic_ids) && q.matched_topic_ids.includes(state.activeTopic))
   );
+}
+
+function getVisibleQuestions() {
+  const raw = getVisibleQuestionsRaw();
+  const activeIds = getActiveNormalTopicIdSet();
+  return raw.filter((q) => {
+    const ov = getTopicOverrideEntry(q.id);
+    if (!ov) return true;
+    if (ov.excludeGlobally) return false;
+    if (activeIds.size === 0) return true; // When viewing "All Topics", show non-globally-excluded items
+    const parentIds = getSelectedParentTopicIds(activeIds, getActiveSubjectObj());
+    return !isQuestionExcludedByOverride(q, activeIds, parentIds);
+  });
 }
 
 function isInCart(qid) {
@@ -477,6 +679,13 @@ function buildQuestionCardElement(q, selected) {
       ? `style="aspect-ratio:${q.preview_width}/${q.preview_height};width:100%;max-width:${Math.min(920, Math.round(q.preview_width * 0.72))}px;"`
       : "";
 
+  const flagTopicIds =
+    state.activeTopic !== "ALL"
+      ? Array.from(getActiveNormalTopicIdSet())
+      : [String(q.topic_id || q.parent_topic_id || "")].filter(Boolean);
+  const flagParentIds = getSelectedParentTopicIds(new Set(flagTopicIds), getActiveSubjectObj());
+  const isFlaggedHere = isQuestionExcludedByOverride(q, new Set(flagTopicIds), flagParentIds);
+
   card.innerHTML = `
     <div class="q-card-header">
       <div class="q-badges">
@@ -488,6 +697,7 @@ function buildQuestionCardElement(q, selected) {
         ${deprecatedBadge}
       </div>
       <div class="q-actions">
+        <button type="button" class="btn btn-outline btn-sm btn-flag-toggle ${isFlaggedHere ? "flagged" : ""}" data-flag-qid="${escapeHtml(q.id)}" title="${isFlaggedHere ? "Click to undo off-topic exclusion" : "Exclude this question from this topic in future exams"}">${isFlaggedHere ? "⚑ Flagged (Undo)" : "⚑ Wrong Topic"}</button>
         <button type="button" class="btn btn-outline btn-sm" data-ms-toggle="${drawerId}">👁 Mark Scheme</button>
         <button type="button" class="btn btn-outline btn-sm" data-crop-qid="${escapeHtml(q.id)}">✂ Crop / Topic</button>
         <button type="button" class="btn ${selected ? "btn-emerald" : "btn-primary"} btn-sm" data-cart-qid="${escapeHtml(q.id)}">
@@ -528,6 +738,32 @@ function buildQuestionCardElement(q, selected) {
     }
   };
 
+  const flagBtn = card.querySelector("[data-flag-qid]");
+  if (flagBtn) {
+    flagBtn.onclick = () => {
+      const targetTopics =
+        state.activeTopic !== "ALL"
+          ? Array.from(getActiveNormalTopicIdSet())
+          : [String(q.topic_id || q.parent_topic_id || "")].filter(Boolean);
+      const targetParents = getSelectedParentTopicIds(new Set(targetTopics), getActiveSubjectObj());
+      const currentlyFlagged = isQuestionExcludedByOverride(q, new Set(targetTopics), targetParents);
+      if (currentlyFlagged) {
+        unexcludeQuestionFromTopics(q.id, targetTopics.concat(Array.from(targetParents)));
+        flagBtn.classList.remove("flagged");
+        flagBtn.textContent = "⚑ Wrong Topic";
+        flagBtn.title = "Exclude this question from this topic in future exams";
+      } else {
+        excludeQuestionFromTopics(q, targetTopics);
+        flagBtn.classList.add("flagged");
+        flagBtn.textContent = "⚑ Flagged (Undo)";
+        flagBtn.title = "Click to undo off-topic exclusion";
+        if (state.activeTopic !== "ALL") {
+          // Gently keep button visible briefly? Actually instant feedback + clean hide on re-filter
+          card.style.opacity = "0.55";
+        }
+      }
+    };
+  }
   card.querySelector("[data-crop-qid]").onclick = () => openCropModal(q);
   card.querySelector("[data-cart-qid]").onclick = () => toggleCart(q);
   return card;
@@ -584,8 +820,14 @@ function renderQuestionFeed() {
     state.feedObserver = null;
   }
 
+  const rawCount = getVisibleQuestionsRaw().length;
+  const hiddenFlaggedCount = Math.max(0, rawCount - visible.length);
+  const hiddenNote =
+    hiddenFlaggedCount > 0
+      ? ` &bull; <span style="color:#b45309;font-weight:600;">${hiddenFlaggedCount} flagged hidden</span>`
+      : "";
   document.getElementById("feedStats").innerHTML =
-    `Showing <strong>${visible.length}</strong> authentic 2020–2026 CIE question${visible.length !== 1 ? "s" : ""} for <strong>${escapeHtml(subj ? `${subj.code} ${subj.name}` : state.activeSyllabus)}</strong>`;
+    `Showing <strong>${visible.length}</strong> authentic 2020–2026 CIE question${visible.length !== 1 ? "s" : ""} for <strong>${escapeHtml(subj ? `${subj.code} ${subj.name}` : state.activeSyllabus)}</strong>${hiddenNote}`;
 
   if (!visible.length) {
     feed.innerHTML = `
@@ -1016,6 +1258,52 @@ document.addEventListener("DOMContentLoaded", async () => {
     openMakeExamModal();
   };
 
+  const btnOpenFlags = document.getElementById("btnOpenFlagsModal");
+  if (btnOpenFlags) {
+    btnOpenFlags.onclick = () => {
+      renderFlagsModalList();
+      openModal("modalFlags");
+    };
+  }
+  const btnClearAllFlags = document.getElementById("btnClearAllFlags");
+  if (btnClearAllFlags) {
+    btnClearAllFlags.onclick = () => {
+      if (!getFlaggedCount()) return;
+      if (!confirm("Clear all flagged off-topic question exclusions?")) return;
+      clearAllTopicOverrides();
+      renderFlagsModalList();
+      renderQuestionFeed();
+      if (document.getElementById("modalMakeExam")?.classList.contains("open")) {
+        refreshExamMetricsAndAvailability();
+        renderExamAuditChecklist();
+      }
+    };
+  }
+  const btnCopyFlagged = document.getElementById("btnCopyFlaggedList");
+  if (btnCopyFlagged) {
+    btnCopyFlagged.onclick = async () => {
+      const toast = document.getElementById("flagsToast");
+      const compact = Object.entries(state.topicOverrides || {}).map(([id, ov]) => ({
+        id,
+        subject: ov.subject || "",
+        paper: ov.paperLabel || "",
+        excludeFromTopics: ov.excludeFromTopics || [],
+        assignedTopic: ov.assignedTopic || "",
+        excludeGlobally: !!ov.excludeGlobally,
+      }));
+      const txt = JSON.stringify(compact, null, 2);
+      try {
+        await navigator.clipboard.writeText(txt);
+        if (toast) {
+          toast.textContent = `✓ Copied ${compact.length} flagged question(s) to clipboard!`;
+          toast.classList.add("show");
+        }
+      } catch (_) {
+        prompt("Copy this flagged question list:", txt);
+      }
+    };
+  }
+
   const btnOpenUpload = document.getElementById("btnOpenUpload");
   if (btnOpenUpload) {
     btnOpenUpload.onclick = () => {
@@ -1252,6 +1540,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   await loadQuestions();
   renderCart();
+  updateFlagsBadgeUI();
 });
 
 // ============================================================================
@@ -1267,6 +1556,7 @@ const examState = {
   bank: [],
   paperInfo: { mcqPapers: [], structPapers: [], mcqLabel: "MCQ", structLabel: "Structured / Theory" },
   lastBlobUrls: [],
+  lastCompiledQuestions: [],
   isLoading: false,
 };
 
@@ -1347,6 +1637,7 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, s
   if (conf <= 0.43) return null;
   if (!selectedTopicIds || selectedTopicIds.size === 0) return null;
   const parentSet = selectedParentIds || getSelectedParentTopicIds(selectedTopicIds);
+  if (isQuestionExcludedByOverride(q, selectedTopicIds, parentSet)) return null;
 
   const hasParts = q.parts && Array.isArray(q.parts.items) && q.parts.items.length >= 2;
   if (!allowPractical && !hasParts && isPracticalQuestion(q)) return null;
@@ -2165,6 +2456,8 @@ async function generateCustomExam() {
       }
     }
     document.getElementById("examResultSummary").textContent = summary;
+    examState.lastCompiledQuestions = selectedQuestions;
+    renderExamAuditChecklist();
     resultBox.classList.add("show");
 
     // Also update right-hand export result box so links remain accessible after closing modal
@@ -2203,7 +2496,84 @@ async function generateCustomExam() {
   }
 }
 
+function renderExamAuditChecklist() {
+  const box = document.getElementById("examAuditBox");
+  const listEl = document.getElementById("examAuditList");
+  const actionsEl = document.getElementById("examAuditActions");
+  const countSpan = document.getElementById("examFlaggedInRunCount");
+  if (!box || !listEl) return;
+
+  const qs = examState.lastCompiledQuestions || [];
+  if (!qs.length) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  listEl.innerHTML = "";
+
+  const selectedTopics = Array.from(examState.selectedTopicIds || []);
+  const selectedParents = getSelectedParentTopicIds(examState.selectedTopicIds, getExamSubjectObj());
+  const excludeTopicsForThisRun = Array.from(new Set(selectedTopics));
+
+  let flaggedInRun = 0;
+  const frag = document.createDocumentFragment();
+  qs.forEach((q, idx) => {
+    const isFlagged = isQuestionExcludedByOverride(q, examState.selectedTopicIds, selectedParents);
+    if (isFlagged) flaggedInRun++;
+
+    const row = document.createElement("div");
+    row.className = `exam-audit-row ${isFlagged ? "is-flagged" : ""}`;
+    const pLabel = formatQuestionPaperLabel(q);
+    const tLabel = q.topic_name || q.topic_id || "";
+    row.innerHTML = `
+      <div class="exam-audit-meta">
+        <span class="exam-audit-title">Q${idx + 1} &bull; ${escapeHtml(pLabel)}</span>
+        <span class="exam-audit-topic">${escapeHtml(tLabel)} [${q.marks || 1}m]</span>
+      </div>
+      <label class="exam-audit-check">
+        <input type="checkbox" ${isFlagged ? "checked" : ""} />
+        <span>Off-topic</span>
+      </label>
+    `;
+    const chk = row.querySelector("input");
+    chk.onchange = () => {
+      if (chk.checked) {
+        excludeQuestionFromTopics(q, excludeTopicsForThisRun);
+        row.classList.add("is-flagged");
+      } else {
+        unexcludeQuestionFromTopics(q.id, excludeTopicsForThisRun.concat(Array.from(selectedParents)));
+        row.classList.remove("is-flagged");
+      }
+      refreshExamMetricsAndAvailability();
+      const nowFlagged = qs.filter((item) =>
+        isQuestionExcludedByOverride(item, examState.selectedTopicIds, selectedParents)
+      ).length;
+      if (countSpan) countSpan.textContent = String(nowFlagged);
+      if (actionsEl) actionsEl.style.display = nowFlagged > 0 ? "block" : "none";
+    };
+    frag.appendChild(row);
+  });
+
+  listEl.appendChild(frag);
+  if (countSpan) countSpan.textContent = String(flaggedInRun);
+  if (actionsEl) actionsEl.style.display = flaggedInRun > 0 ? "block" : "none";
+}
+
 function initMakeExamModal() {
+  const toggleAuditBtn = document.getElementById("btnToggleExamAudit");
+  if (toggleAuditBtn) {
+    toggleAuditBtn.onclick = () => {
+      const listEl = document.getElementById("examAuditList");
+      if (!listEl) return;
+      const hidden = listEl.style.display === "none";
+      listEl.style.display = hidden ? "block" : "none";
+      toggleAuditBtn.textContent = hidden ? "Hide" : "Show";
+    };
+  }
+  const regenBtn = document.getElementById("btnRegenerateWithoutFlagged");
+  if (regenBtn) {
+    regenBtn.onclick = () => generateCustomExam();
+  }
   document.querySelectorAll("#examLevelToggle .seg-btn").forEach((btn) => {
     btn.onclick = async () => {
       document.querySelectorAll("#examLevelToggle .seg-btn").forEach((b) => b.classList.remove("active"));

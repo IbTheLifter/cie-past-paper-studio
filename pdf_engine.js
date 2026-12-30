@@ -8,9 +8,12 @@
 
 const CIEPdfEngine = (() => {
   const PDF_BYTES_CACHE = new Map();     // key -> Uint8Array
-  const PDF_BYTES_MAX = 42;
+  const PDF_BYTES_MAX = 80;
   const INFLIGHT_FETCHES = new Map();    // url -> Promise<Uint8Array>
   const LOCAL_UPLOADED_PDFS = new Map(); // filename -> Uint8Array
+
+  const PDFLIB_DOC_CACHE = new Map();    // key -> PDFLib.PDFDocument
+  const PDFLIB_DOC_MAX = 28;
 
   const PDFJS_DOC_CACHE = new Map();     // key -> PDFDocumentProxy
   const PDFJS_DOC_MAX = 18;
@@ -21,19 +24,101 @@ const CIEPdfEngine = (() => {
   const SLICE_BLOB_CACHE = new Map();    // cacheKey -> blobUrl
   const FORMULA_SHEET_CACHE = new Map(); // file -> Uint8Array
 
+  const PDF_CACHE_NAME = "cie-pdf-cache-v1";
+  const FETCH_CONCURRENCY = 8;
+  const FETCH_MAX_RETRIES = 2;
+
+  async function readFromBrowserCache(cacheKey) {
+    try {
+      if (typeof caches === "undefined" || !caches || !caches.open) return null;
+      const cache = await caches.open(PDF_CACHE_NAME);
+      const match = await cache.match(cacheKey);
+      if (!match) return null;
+      const buf = await match.arrayBuffer();
+      if (!buf || buf.byteLength === 0) return null;
+      return new Uint8Array(buf);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function writeToBrowserCache(cacheKey, bytes) {
+    try {
+      if (typeof caches === "undefined" || !caches || !caches.open) return;
+      if (!bytes || bytes.byteLength === 0) return;
+      const cache = await caches.open(PDF_CACHE_NAME);
+      const resp = new Response(bytes.slice(0), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      });
+      await cache.put(cacheKey, resp);
+    } catch (_) {
+      // Gracefully ignore quota/private-mode errors
+    }
+  }
+
+  async function fetchWithRetry(url, initOpts, label, maxRetries = FETCH_MAX_RETRIES) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await fetch(url, initOpts);
+        if (!res.ok) {
+          // Retry only transient 5xx or 429 responses
+          if (attempt < maxRetries && (res.status >= 500 || res.status === 429)) {
+            await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+            continue;
+          }
+          throw new Error(`HTTP ${res.status} fetching ${label}`);
+        }
+        const buf = await res.arrayBuffer();
+        return new Uint8Array(buf);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxRetries && !/HTTP 4\d\d/.test(String(err.message || ""))) {
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr || new Error(`Failed fetching ${label}`);
+  }
+
+  async function runWithConcurrency(items, concurrency, workerFn) {
+    const results = new Array(items.length);
+    let nextIdx = 0;
+    const workerCount = Math.max(1, Math.min(concurrency, items.length));
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (true) {
+            const idx = nextIdx++;
+            if (idx >= items.length) break;
+            results[idx] = await workerFn(items[idx], idx);
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
   async function fetchFormulaSheetBytes(formulaSheetMeta) {
     if (!formulaSheetMeta || !formulaSheetMeta.file) return null;
     const relPath = String(formulaSheetMeta.file).replace(/^\.?\//, "");
     if (FORMULA_SHEET_CACHE.has(relPath)) {
       return FORMULA_SHEET_CACHE.get(relPath);
     }
-    const res = await fetch(`./${relPath}`);
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} fetching formula sheet ${relPath}`);
+    const cacheUrl = new URL(`./${relPath}`, window.location.href).href;
+    const cached = await readFromBrowserCache(cacheUrl);
+    if (cached) {
+      FORMULA_SHEET_CACHE.set(relPath, cached);
+      return cached;
     }
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
+    const bytes = await fetchWithRetry(`./${relPath}`, undefined, `formula sheet ${relPath}`);
     FORMULA_SHEET_CACHE.set(relPath, bytes);
+    writeToBrowserCache(cacheUrl, bytes);
     return bytes;
   }
 
@@ -86,13 +171,16 @@ const CIEPdfEngine = (() => {
     }
 
     const p = (async () => {
-      const res = await fetch(url, { mode: "cors" });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} fetching ${filename}`);
+      // 1. Check browser Cache API persistence (~2ms hit across reloads)
+      const cached = await readFromBrowserCache(url);
+      if (cached) {
+        touchLru(PDF_BYTES_CACHE, url, cached, PDF_BYTES_MAX);
+        return cached;
       }
-      const buf = await res.arrayBuffer();
-      const bytes = new Uint8Array(buf);
+      // 2. Fetch from CDN with automatic retry on transient errors
+      const bytes = await fetchWithRetry(url, { mode: "cors" }, filename);
       touchLru(PDF_BYTES_CACHE, url, bytes, PDF_BYTES_MAX);
+      writeToBrowserCache(url, bytes);
       return bytes;
     })();
 
@@ -102,6 +190,22 @@ const CIEPdfEngine = (() => {
     } finally {
       INFLIGHT_FETCHES.delete(url);
     }
+  }
+
+  async function getCachedPdfLibDoc(filename, shard) {
+    const cacheKey = LOCAL_UPLOADED_PDFS.has(filename)
+      ? `local::${filename}`
+      : resolvePdfUrl(filename, shard);
+    if (PDFLIB_DOC_CACHE.has(cacheKey)) {
+      const hit = PDFLIB_DOC_CACHE.get(cacheKey);
+      touchLru(PDFLIB_DOC_CACHE, cacheKey, hit, PDFLIB_DOC_MAX);
+      return hit;
+    }
+    const bytes = await fetchPdfBytes(filename, shard);
+    const { PDFDocument } = window.PDFLib;
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    touchLru(PDFLIB_DOC_CACHE, cacheKey, doc, PDFLIB_DOC_MAX);
+    return doc;
   }
 
   async function getPdfJsDoc(filename, shard) {
@@ -749,28 +853,47 @@ const CIEPdfEngine = (() => {
       LIGHT_SKY: rgb(0.82, 0.92, 1.0),
     };
 
-    // Pre-fetch all unique QP and MS PDFs in parallel
+    // Pre-fetch ALL unique QP, MS, and Formula Sheet PDFs in parallel with bounded concurrency pool
     const neededMap = new Map();
     for (const q of questions) {
       if (q.qp_pdf_file) neededMap.set(q.qp_pdf_file, q.pdf_shard || 1);
       if (q.ms_pdf_file && !q.mcq_answer) neededMap.set(q.ms_pdf_file, q.pdf_shard || 1);
     }
-    const entries = Array.from(neededMap.entries());
-    let fetched = 0;
-    const loadedPdfLibDocs = new Map();
+    const formulaSheetMeta = config.formula_sheet && config.formula_sheet.file ? config.formula_sheet : null;
+    const fetchTasks = Array.from(neededMap.entries()).map(([fname, shard]) => ({
+      kind: "paper",
+      fname,
+      shard,
+    }));
+    if (formulaSheetMeta) {
+      fetchTasks.push({ kind: "formula", meta: formulaSheetMeta });
+    }
 
-    await Promise.all(
-      entries.map(async ([fname, shard]) => {
-        const bytes = await fetchPdfBytes(fname, shard);
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        loadedPdfLibDocs.set(fname, doc);
-        fetched++;
-        if (onProgress) onProgress(`Fetched ${fetched}/${entries.length} official PDFs...`);
-      })
-    );
+    let fetched = 0;
+    const totalFetchTasks = fetchTasks.length;
+    const loadedPdfLibDocs = new Map();
+    let formulaSheetBytes = null;
+
+    if (totalFetchTasks > 0 && onProgress) {
+      onProgress(`Fetching 0/${totalFetchTasks} official PDFs...`);
+    }
+
+    await runWithConcurrency(fetchTasks, FETCH_CONCURRENCY, async (task) => {
+      if (task.kind === "formula") {
+        formulaSheetBytes = await fetchFormulaSheetBytes(task.meta);
+      } else {
+        const doc = await getCachedPdfLibDoc(task.fname, task.shard);
+        loadedPdfLibDocs.set(task.fname, doc);
+      }
+      fetched++;
+      if (onProgress) {
+        onProgress(`Fetching ${fetched}/${totalFetchTasks} official PDFs...`);
+      }
+    });
 
     // -------------------- 1. COMPILE QUESTION PAPER PDF --------------------
-    if (onProgress) onProgress("Embedding lossless vector questions...");
+    if (onProgress) onProgress("Compiling vector Question Paper & Mark Scheme...");
+    await new Promise((r) => setTimeout(r, 0));
     const qpDoc = await PDFDocument.create();
     qpDoc.setTitle(cleanLatin(config.title || "Cambridge Past Paper Compilation"));
     const qpFonts = {
@@ -830,6 +953,9 @@ const CIEPdfEngine = (() => {
     };
 
     for (let idx = 0; idx < questions.length; idx++) {
+      if (idx > 0 && idx % 5 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
       const qIdx = idx + 1;
       const q = questions[idx];
       const srcDoc = loadedPdfLibDocs.get(q.qp_pdf_file);
@@ -1034,14 +1160,14 @@ const CIEPdfEngine = (() => {
     }
 
     // Append full official Cambridge Formula / Data / Periodic Table Sheet at the VERY END of QP
-    let formulaSheetBytes = null;
     let formulaPages = 0;
     let formulaStartIdx = Infinity;
-    const formulaSheetMeta = config.formula_sheet && config.formula_sheet.file ? config.formula_sheet : null;
     if (formulaSheetMeta) {
-      if (onProgress) onProgress("Appending official Formula Sheet...");
-      formulaSheetBytes = await fetchFormulaSheetBytes(formulaSheetMeta);
+      if (!formulaSheetBytes) {
+        formulaSheetBytes = await fetchFormulaSheetBytes(formulaSheetMeta);
+      }
       if (formulaSheetBytes && formulaSheetBytes.length > 0) {
+        if (onProgress) onProgress("Appending official Formula Sheet...");
         const fsDoc = await PDFDocument.load(formulaSheetBytes, { ignoreEncryption: true });
         const copiedFsPages = await qpDoc.copyPages(fsDoc, fsDoc.getPageIndices());
         formulaStartIdx = qpDoc.getPageCount();
@@ -1101,6 +1227,9 @@ const CIEPdfEngine = (() => {
     let msY = 74.0;
 
     for (let idx = 0; idx < questions.length; idx++) {
+      if (idx > 0 && idx % 6 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
       const qIdx = idx + 1;
       const q = questions[idx];
       const sourceStr = cleanLatin(`${q.syllabus_code}/${q.variant} | ${q.session_name} ${q.year} | Orig. Q${q.question_number}`);
