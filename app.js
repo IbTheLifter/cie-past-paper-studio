@@ -2003,6 +2003,7 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, s
   const afterSliceMarkFallback = {};
   let hasAnyPartDots = false;
   let hasAnyMarkFallback = false;
+  let missingAnyPartMs = false;
   for (const p of kept) {
     if (Array.isArray(p.qp_slices) && p.qp_slices.length) {
       for (const sl of p.qp_slices) prunedQpSlices.push(sl);
@@ -2016,11 +2017,20 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, s
         hasAnyMarkFallback = true;
       }
     }
-    if (Array.isArray(p.ms_slices)) {
+    if (Array.isArray(p.ms_slices) && p.ms_slices.length) {
       for (const sl of p.ms_slices) prunedMsSlices.push(sl);
+    } else {
+      missingAnyPartMs = true;
     }
   }
-  if (!prunedQpSlices.length || !prunedMsSlices.length) return null;
+  if (!prunedQpSlices.length) return null;
+  // Never let a kept sub-part render without its mark scheme: fall back to parent question's full MS slices
+  const finalMsSlices = !missingAnyPartMs && prunedMsSlices.length
+    ? prunedMsSlices
+    : Array.isArray(q.ms_slices) && q.ms_slices.length
+    ? q.ms_slices.slice()
+    : [];
+  if (!finalMsSlices.length) return null;
 
   const newMarks = kept.reduce((acc, p) => acc + (parseInt(p.marks, 10) || 1), 0);
   const keptTopicIds = Array.from(
@@ -2040,7 +2050,7 @@ function resolveQuestionForTopics(q, selectedTopicIds, allowPractical = false, s
     matched_topic_ids: keptTopicIds.length ? keptTopicIds : [newPrimaryTid],
     all_part_topics: keptTopicIds.length ? keptTopicIds : [newPrimaryTid],
     qp_slices: prunedQpSlices,
-    ms_slices: prunedMsSlices,
+    ms_slices: finalMsSlices,
     pruned: true,
     needs_num_badge: needsNumBadge,
     after_slice_dots: hasAnyPartDots ? afterSliceDots : null,

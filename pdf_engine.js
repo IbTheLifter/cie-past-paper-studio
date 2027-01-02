@@ -1339,6 +1339,21 @@ const CIEPdfEngine = (() => {
 
         const embSl = await embedVectorSlice(msDoc, srcPage, sl);
         msPage.drawPage(embSl, { x: marginX, y: ph - (msY + sh), width: sw, height: sh });
+
+        // White-mask any bottom barcode / corner L-bracket touching a recovered MS slice
+        if (Array.isArray(sl.white_masks) && sl.white_masks.length) {
+          const mScaleX = sw / sw0;
+          const mScaleY = sh / sh0;
+          for (const m of sl.white_masks) {
+            const mx0 = marginX + Math.max(0, m[0] - sl.x0) * mScaleX;
+            const my0 = msY + Math.max(0, m[1] - sl.y0) * mScaleY;
+            const mx1 = marginX + Math.min(sw0, m[2] - sl.x0) * mScaleX;
+            const my1 = msY + Math.min(sh0, m[3] - sl.y0) * mScaleY;
+            if (mx1 > mx0 && my1 > my0) {
+              drawTopRect(msPage, ph, mx0 - 0.5, my0 - 0.5, mx1 + 0.5, my1 + 0.5, { color: colors.WHITE });
+            }
+          }
+        }
         msY += sh + (sIdx < msSlices.length - 1 ? 2.0 : 9.0);
       }
 
